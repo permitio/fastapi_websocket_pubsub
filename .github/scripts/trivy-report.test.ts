@@ -10,7 +10,7 @@ const consumers = ['lowest-direct', 'highest'].map((resolution) => ({
   Target: `${resolution}/requirements.txt`,
 }));
 const tools = {
-  Target: '.github/scripts/pnpm-lock.yaml',
+  Target: 'pnpm-lock.yaml',
   Type: 'pnpm',
   Packages: [{ Name: 'typescript' }],
 };

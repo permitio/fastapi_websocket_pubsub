@@ -5,9 +5,7 @@ set -euo pipefail
 trap 'echo "Trivy could not finish the dependency scan." >&2; exit 2' ERR
 report="${1:?Pass the path for the Trivy JSON report}"
 scan=$(mktemp -d "$RUNNER_TEMP/locks.XXXXXXXX")
-mkdir -p "$scan/.github/scripts"
-cp uv.lock pyproject.toml "$scan/"
-cp .github/scripts/{pnpm-lock.yaml,package.json} "$scan/.github/scripts/"
+cp uv.lock pyproject.toml pnpm-lock.yaml package.json "$scan/"
 # Consumers don't install uv.lock or inherit this repository's package age limit.
 for resolution in lowest-direct highest; do
   if [[ $resolution == lowest-direct ]]; then
@@ -29,7 +27,7 @@ if ! jq -e '
     | sort == ["highest/requirements.txt", "lowest-direct/requirements.txt"]) and
   any(.Results[]; .Type == "uv" and .Target == "uv.lock" and
     any(.Packages[]; .Name == "fastapi") and any(.Packages[]; .Name == "pytest")) and
-  any(.Results[]; .Type == "pnpm" and .Target == ".github/scripts/pnpm-lock.yaml" and
+  any(.Results[]; .Type == "pnpm" and .Target == "pnpm-lock.yaml" and
     any(.Packages[]; .Name == "typescript")) and
   all(.Results[]; .Vulnerabilities == null or (.Vulnerabilities | type == "array"))
 ' "$report" >/dev/null; then

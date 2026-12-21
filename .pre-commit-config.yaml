@@ -30,7 +30,7 @@ repos:
         always_run: true
       - id: workflow-scripts
         name: Check workflow scripts
-        entry: pnpm --dir .github/scripts run check
+        entry: pnpm run check
         language: system
         pass_filenames: false
         always_run: true

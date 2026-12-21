@@ -3,14 +3,14 @@
   "private": true,
   "type": "module",
   "imports": {
-    "#ci/*": "./*"
+    "#ci/*": "./.github/scripts/*"
   },
   "scripts": {
     "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck",
-    "lint": "oxlint --deny-warnings .",
-    "format:check": "oxfmt --check .",
-    "test": "cd ../.. && node --test .github/scripts/*.test.ts",
-    "typecheck": "tsc -p ."
+    "lint": "oxlint --deny-warnings -c .github/scripts/.oxlintrc.json .github/scripts",
+    "format:check": "oxfmt --check -c .github/scripts/.oxfmtrc.json .github/scripts package.json pnpm-workspace.yaml",
+    "test": "node --test .github/scripts/*.test.ts",
+    "typecheck": "tsc -p .github/scripts"
   },
   "devDependencies": {
     "@types/node": "24.19.5",

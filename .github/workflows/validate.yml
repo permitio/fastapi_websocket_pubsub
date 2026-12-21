@@ -60,13 +60,13 @@ jobs:
           advanced-security: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version-file: .github/scripts/package.json
+          node-version-file: package.json
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         env:
           npm_config_ignore_scripts: 'true'
         with:
-          package_json_file: .github/scripts/package.json
+          package_json_file: package.json
           run_install: false
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
@@ -77,14 +77,14 @@ jobs:
       - name: Check the workflow tools against npm advisories
         run: |
           status=0
-          pnpm --dir .github/scripts audit --audit-level=low --json \
+          pnpm audit --audit-level=low --json \
             >"$RUNNER_TEMP/pnpm.json" || status=$?
           node .github/scripts/pnpm-audit.ts "$RUNNER_TEMP/pnpm.json" "$status"
-      - run: pnpm --dir .github/scripts install --frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: uv sync --locked --all-extras
       - run: bash .github/scripts/audit.sh "$RUNNER_TEMP/python.json"
       - run: uv run --locked --all-extras prek run --all-files --show-diff-on-failure
-      - run: pnpm --dir .github/scripts run test
+      - run: pnpm run test
 
   test:
     name: Python ${{ matrix.python }} (${{ matrix.resolution }})
