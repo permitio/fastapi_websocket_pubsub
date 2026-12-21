@@ -1,5 +1,5 @@
-from .event_notifier import EventNotifier
+from fastapi_websocket_pubsub.event_notifier import EventNotifier
 
 
 class WebSocketRpcEventNotifier(EventNotifier):
-    pass
+    """Default notifier for WebSocket RPC endpoints."""

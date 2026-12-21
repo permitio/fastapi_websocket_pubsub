@@ -1,0 +1,62 @@
+# Changelog
+
+See the [PyPI release history][history] for distributions and [the migration guide][migration]
+for changes to Python support and broker dependencies. Dates below are first upload dates.
+
+## [1.0.1][v101] · 2025-06-26
+
+Added `PubSubClient.unsubscribe` to stop receiving a topic without disconnecting.
+
+## [1.0.0][v100] · 2025-06-12
+
+Moved broker drivers into optional extras, raised the minimum versions to Python 3.9 and
+`websockets` 14, and moved payload logging to debug level.
+
+## 0.3
+
+| Version | Date | Changes |
+| --- | --- | --- |
+| 0.3.9 | 2024-07-02 | Surfaced broadcaster connection failures and allowed newer WebSockets. |
+| 0.3.8 | 2023-10-04 | Added Pydantic 2 support alongside Pydantic 1. |
+| 0.3.7 | 2023-08-23 | Sent events to clients asynchronously. |
+| 0.3.6 | 2023-08-16 | Raised the minimum broadcaster version to 0.2.5. |
+| 0.3.5 | 2023-08-07 | Fixed context manager locking and allowed concurrent publication. |
+| 0.3.4 | 2023-06-20 | Dropped Python 3.7 and updated the broadcaster dependency. |
+| 0.3.3 | 2023-03-27 | Switched to Permit.io's broadcaster fork. |
+| 0.3.2 | 2023-03-17 | Kept other clients connected when one disconnected. |
+| 0.3.1 | 2022-09-04 | Removed the Uvicorn version restriction. |
+| 0.3.0 | 2022-08-20 | Made handling of broadcaster disconnections configurable. |
+
+## 0.2
+
+| Version | Date | Changes |
+| --- | --- | --- |
+| 0.2.1 | 2022-06-06 | Declared Pydantic and WebSockets dependencies and updated WebSocket RPC. |
+| 0.2.0 | 2022-02-22 | Introduced topic restrictions in the notifier. |
+
+## 0.1
+
+| Version | Date | Changes |
+| --- | --- | --- |
+| 0.1.21 | 2021-11-04 | Reduced log noise. |
+| 0.1.20 | 2021-11-03 | Added subscription callbacks and optional remote channel IDs. |
+| 0.1.19 | 2021-10-10 | Improved logging and updated WebSocket RPC. |
+| 0.1.18 | 2021-04-10 | Created the publish lock on the active event loop. |
+| 0.1.17 | 2021-04-07 | Separated broadcaster listening from sharing. |
+| 0.1.16 | 2021-03-25 | Stopped reconnecting after a rejected WebSocket handshake. |
+| 0.1.15 | 2021-03-22 | Allowed clients to subscribe to all topics. |
+| 0.1.14 | 2021-03-15 | Waited for connection shutdown on disconnect. |
+| 0.1.13 | 2021-03-10 | Exposed server-side subscriptions. |
+| 0.1.12 | 2021-02-18 | Serialized broker publication and fixed mutable defaults. |
+| 0.1.11 | 2021-02-16 | Updated callbacks and recovery from reader errors. |
+| 0.1.10 | 2021-02-18 | Updated reconnect handling and its tests. |
+| 0.1.9 | 2021-02-18 | Supported delayed readiness events. |
+| 0.1.8 | 2021-02-12 | Created events on the running loop. |
+| 0.1.7 | 2021-02-18 | Supported calling the client run loop directly. |
+| 0.1.6 | 2021-02-10 | Exposed common types and integrated WebSocket RPC logging. |
+| 0.1.5 | 2021-02-18 | Packaged the standalone Pub/Sub library. |
+
+[history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
+[migration]: MIGRATION.md
+[v101]: https://github.com/permitio/fastapi_websocket_pubsub/compare/1.0.0...1.0.1
+[v100]: https://github.com/permitio/fastapi_websocket_pubsub/compare/0.3.9...1.0.0

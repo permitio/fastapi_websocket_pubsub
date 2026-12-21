@@ -1,0 +1,123 @@
+[build-system]
+requires = ["uv_build==0.13.15"]
+build-backend = "uv_build"
+
+[project]
+name = "fastapi-websocket-pubsub"
+version = "0.3.9"
+description = "Publish and subscribe to events over WebSockets with FastAPI."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Permit.io, Ltd.", email = "support@permit.io" }]
+classifiers = [
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Typing :: Typed",
+]
+# Consumers share these packages with their FastAPI application. CI locks exact versions.
+dependencies = [
+    "fastapi>=0.168.1,<1",
+    "fastapi-websocket-rpc>=0.1.29,<1",
+    "permit-broadcaster>=0.2.7,<1",
+    "pydantic>=2.14.4,<3",
+    "websockets>=17.4,<18",
+]
+
+[project.optional-dependencies]
+redis = ["permit-broadcaster[redis]>=0.2.7,<1"]
+postgres = ["permit-broadcaster[postgres]>=0.2.7,<1"]
+kafka = ["permit-broadcaster[kafka]>=0.2.7,<1"]
+all = ["permit-broadcaster[redis,postgres,kafka]>=0.2.7,<1"]
+
+[project.urls]
+Repository = "https://github.com/permitio/fastapi_websocket_pubsub"
+Issues = "https://github.com/permitio/fastapi_websocket_pubsub/issues"
+
+[dependency-groups]
+dev = [
+    "coverage==7.18.0",
+    "pip-audit==2.10.1",
+    "prek==0.6.1",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-cov==7.1.0",
+    "pytest-timeout==2.4.0",
+    "requests==2.34.2",
+    "ruff==0.17.7",
+    "ty==1.4.0",
+    "typos==1.53.0",
+    "typing-extensions==4.16.0",
+    "uv==0.13.15",
+    "uvicorn==0.57.0",
+]
+
+[tool.uv]
+required-version = ">=0.13.4"
+exclude-newer = "7 days"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.pytest]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "fixture-scope"
+testpaths = ["tests"]
+strict = true
+filterwarnings = ["error"]
+timeout = "30"
+addopts = [
+    "--cov=fastapi_websocket_pubsub",
+    "--cov-report=term-missing",
+    "--cov-report=xml:coverage.xml",
+]
+
+[tool.coverage.run]
+branch = true
+relative_files = true
+
+[tool.coverage.report]
+fail_under = 85
+
+[tool.ruff]
+line-length = 100
+force-exclude = true
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "COM812",  # Trailing commas are handled by the formatter.
+    "CPY001",  # The distribution ships LICENSE.
+    "TRY003",  # Exception messages describe the failing operation.
+    "D100", "D104", "D105", "D107",  # Document classes and public methods.
+    "PLR0913",  # Keyword-only options do not count towards the positional limit.
+]
+
+[tool.ruff.lint.flake8-annotations]
+allow-star-arg-any = true
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-type-checking]
+runtime-evaluated-base-classes = ["pydantic.BaseModel"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test names describe expected behavior and assertions compare known values.
+"tests/**/*.py" = ["S101", "D1", "PLR2004", "SLF001", "INP001"]
+# These examples run as standalone scripts with console output.
+"examples/*.py" = ["INP001", "T201"]
+
+[tool.ty.rules]
+all = "error"
+
+[tool.ty.terminal]
+error-on-warning = true

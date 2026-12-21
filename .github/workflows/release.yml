@@ -1,48 +1,189 @@
-name: Build and publish to Pypi
+name: Publish to PyPI
+
 on:
   release:
-    # job will automatically run after a new "release" is create on github.
     types: [published]
 
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+concurrency:
+  group: pypi-${{ github.event.release.id }}
+  cancel-in-progress: false
+
 jobs:
-  publish_fastapi_websocket_rpc:
-    runs-on: ubuntu-latest
+  candidate:
+    if: github.repository == 'permitio/fastapi_websocket_pubsub'
+    # A local workflow runs at the caller's commit. actionlint does not yet accept the $/ form.
+    uses: ./.github/workflows/validate.yml # zizmor: ignore[self-repository]
+
+  publish:
+    name: Attest and publish to PyPI
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # PyPI trusts the repository, this workflow filename and this protected environment.
     environment:
       name: pypi
-      url: https://pypi.org/p/permit
+      url: https://pypi.org/project/fastapi-websocket-pubsub/
     permissions:
+      contents: read
       id-token: write
-      contents: write           # 'write' access to repository contents
-      pull-requests: write      # 'write' access to pull requests
+      attestations: write
+      artifact-metadata: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Python setup
-        uses: actions/setup-python@v5
+      - name: Fetch only the validated build from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          python-version: '3.11.8'
-
-      - name: Bump version and build package
+          artifact-ids: ${{ needs.candidate.outputs.artifact }}
+          merge-multiple: true
+      - name: Verify the manifest and every file before publication
+        env:
+          DIGEST: ${{ needs.candidate.outputs.digest }}
         run: |
-          # Get version tag and remove 'v' prefix
-          version_tag=${{ github.event.release.tag_name }}
-          version_tag=${version_tag#v}
-
-          # Update version in setup.py
-          sed -i "s/version=\"[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\"/version=\"$version_tag\"/" setup.py
-
-          # Print version for verification
-          echo "Version being published: $version_tag"
-          cat setup.py | grep version=
-
-      - name: Build Python package
-        run: |
-          pip install wheel
-          python setup.py sdist bdist_wheel
-
-      # Publish package distributions to PyPI
-      - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+          printf '%s  SHA256SUMS\n' "$DIGEST" | sha256sum -c -
+          sha256sum -c SHA256SUMS
+          test "$(find dist -type f | wc -l)" -eq 2
+          sha256sum dist/*.whl dist/*.tar.gz sbom.cdx.json | sort | diff -u <(sort SHA256SUMS) -
+      - name: Attest the wheel and source archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          password: ${{ secrets.PYPI_TOKEN }}
+          subject-path: dist/*
+      - name: Attest the runtime dependency inventory
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+          sbom-path: sbom.cdx.json
+      - name: Publish the tested files with PyPI Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  verify:
+    name: Verify the published distributions
+    needs: [candidate, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - name: Match PyPI downloads to the signed build
+        env:
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+          VERSION: ${{ needs.candidate.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/verify-package.sh
+
+  notify:
+    name: Notify Slack
+    needs: [candidate, publish, verify]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # A rejected tag may point outside master. Never give its code the Slack secret.
+      - name: Check out the notification script from master
+        if: ${{ always() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/master
+          persist-credentials: false
+      - name: Set up Node.js
+        if: ${{ always() }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .github/scripts/package.json
+          package-manager-cache: false
+      - name: Post the release outcome
+        id: post
+        if: ${{ always() }}
+        env:
+          CANDIDATE_RESULT: ${{ needs.candidate.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: node .github/scripts/release-slack.ts
+      - name: Post that the run failed
+        if: ${{ always() && steps.post.outcome != 'success' }}
+        shell: bash
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
+          TITLE: ':rotating_light: Release notification failed'
+          DETAIL: >-
+            The release of ${{ github.repository }} (${{ github.ref_name }})
+            could not post its results. Check the run and PyPI before retrying.
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          webhook=""
+          read -r webhook <<<"${WEBHOOK}" || true
+          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
+          if [[ -z ${webhook} ]]; then
+            if [[ ${GITHUB_REPOSITORY} == "permitio/fastapi_websocket_pubsub" &&
+                  ${GITHUB_EVENT_NAME} != pull_request* ]]; then
+              echo "::error title=Slack not configured::${not_set}"
+              exit 1
+            fi
+            echo "::notice title=Slack not configured::${not_set}"
+            exit 0
+          fi
+          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
+            echo "::error title=Slack post failed::Invalid Slack URL in ${SECRET_NAME}."
+            exit 1
+          fi
+          payload="${RUNNER_TEMP}/slack-run-failed.json"
+          detail=${DETAIL}
+          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
+          # kept on one line, and can neither ping, link nor format itself. It is cut after
+          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
+          # character is an emoji, which counts as two.
+          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
+            def inert:
+              gsub("[\t\n\r\u000b\u000c\u0085\u2028\u2029]+"; " ")
+              | gsub("[[:cntrl:]]|\\p{Cf}"; "")
+              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
+              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
+              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
+            def fit:
+              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
+              else . end;
+            {
+              text: $title,
+              blocks: [
+                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
+                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
+                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
+              ],
+              unfurl_links: false,
+              unfurl_media: false
+            }' >"${payload}"
+          # The webhook reaches curl in a config it reads from a pipe, not on its command
+          # line, which every process on the runner can read. The check above leaves it no
+          # quote or backslash, which the config would read as its own syntax.
+          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
+            --header 'Content-Type: application/json' --data-binary "@${payload}" \
+            --config <(printf 'url = "%s"\n' "${webhook}") >/dev/null; then
+            echo "::error title=Slack post failed::Check ${SECRET_NAME} and webhook access."
+            exit 1
+          fi
+          echo "Posted that the run failed to Slack."

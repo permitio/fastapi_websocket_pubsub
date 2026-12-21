@@ -1,37 +1,25 @@
-"""
-To run this test.
- - 1. run this script for the server
- - 2. once the server is up, run pubsub_client_example.py
- - 3. send get request to server on: 'http://localhost:8000/trigger'
-"""
+"""Start this server and the example client, then GET /trigger."""
 
-import asyncio
+import os
 
 import uvicorn
 from fastapi import FastAPI
-from fastapi.routing import APIRouter
 
 from fastapi_websocket_pubsub import PubSubEndpoint
 
-app =  FastAPI()
-router = APIRouter()
+app = FastAPI()
 endpoint = PubSubEndpoint()
-endpoint.register_route(router)
-app.include_router(router)
+endpoint.register_route(app)
 
-async def events():
-    await asyncio.sleep(1)
-    # Publish multiple topics (without data)
-    await endpoint.publish(["guns", "germs"])
-    await asyncio.sleep(1)
-    # Publish single topic (without data)
-    await endpoint.publish(["germs"])
-    await asyncio.sleep(1)
-    # Publish single topic (with data)
-    await endpoint.publish(["steel"], data={"author": "Jared Diamond"})
 
 @app.get("/trigger")
-async def trigger_events():
-    asyncio.create_task(events())
+async def trigger_events() -> str:
+    """Send two topic updates followed by a final event with data."""
+    await endpoint.publish(["guns", "germs"])
+    await endpoint.publish("germs")
+    await endpoint.publish("steel", data={"author": "Jared Diamond"})
+    return "sent"
 
-uvicorn.run(app, host="0.0.0.0", port=8000)
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("PORT", "8000")), ws="websockets-sansio")

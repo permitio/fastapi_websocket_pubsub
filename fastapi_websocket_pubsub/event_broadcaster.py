@@ -1,309 +1,205 @@
 import asyncio
-from typing import Any
+from contextlib import suppress
+from typing import TYPE_CHECKING, Self, cast
 
-from broadcaster import Broadcast
+from broadcaster import Broadcast, Event
 from fastapi_websocket_rpc.utils import gen_uid
-from pydantic.main import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from .event_notifier import ALL_TOPICS, EventNotifier, Subscription, TopicList
-from .logger import get_logger
-from .util import pydantic_serialize
+from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList
+from fastapi_websocket_pubsub.logger import get_logger
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterable
+
+    from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 
 logger = get_logger("EventBroadcaster")
-
-
-# Cross service broadcast consts
 NotifierId = str
 
 
 class BroadcastNotification(BaseModel):
+    """Wire format sent over the shared broadcast channel."""
+
     notifier_id: NotifierId
     topics: TopicList
-    data: Any = None
+    data: object = None
 
 
-class EventBroadcasterException(Exception):
-    pass
+class EventBroadcasterException(Exception):  # noqa: N818 - public API name
+    """The broadcaster could not complete a lifecycle operation."""
 
 
 class BroadcasterAlreadyStarted(EventBroadcasterException):
-    pass
+    """A second reader was requested while one was already active."""
 
 
 class EventBroadcasterContextManager:
-    """
-    Manages the context for the EventBroadcaster
-    Friend-like class of EventBroadcaster (accessing "protected" members )
-    """
+    """Acquire only the listening and sharing resources needed by this caller."""
 
     def __init__(
         self,
         event_broadcaster: "EventBroadcaster",
+        *,
         listen: bool = True,
         share: bool = True,
     ) -> None:
-        """
-        Provide a context manager for an EventBroadcaster, managing if it listens to events coming from the broadcaster
-        and if it subscribes to the internal notifier to share its events with the broadcaster
-
-        Args:
-            event_broadcaster (EventBroadcaster): the broadcaster we manage the context for.
-            share (bool, optional): Should we share events with the broadcaster. Defaults to True.
-            listen (bool, optional): Should we listen for incoming events from the broadcaster. Defaults to True.
-        """
         self._event_broadcaster = event_broadcaster
-        self._share: bool = share
-        self._listen: bool = listen
+        self._listen = listen
+        self._share = share
 
-    async def __aenter__(self):
-        async with self._event_broadcaster._context_manager_lock:
-            if self._listen:
-                self._event_broadcaster._listen_count += 1
-                if self._event_broadcaster._listen_count == 1:
-                    # We have our first listener start the read-task for it (And all those who'd follow)
-                    logger.info(
-                        "Listening for incoming events from broadcast channel (first listener started)"
-                    )
-                    # Start task listening on incoming broadcasts
-                    await self._event_broadcaster.start_reader_task()
-
-            if self._share:
-                self._event_broadcaster._share_count += 1
-                if self._event_broadcaster._share_count == 1:
-                    # We have our first publisher
-                    # Init the broadcast used for sharing (reading has its own)
-                    logger.debug(
-                        "Subscribing to ALL_TOPICS, and sharing messages with broadcast channel"
-                    )
-                    # Subscribe to internal events form our own event notifier and broadcast them
-                    await self._event_broadcaster._subscribe_to_all_topics()
-                else:
-                    logger.debug(
-                        f"Did not subscribe to ALL_TOPICS: share count == {self._event_broadcaster._share_count}"
-                    )
+    async def __aenter__(self) -> Self:
+        await self._event_broadcaster.connect(listen=self._listen, share=self._share)
         return self
 
-    async def __aexit__(self, exc_type, exc, tb):
-        async with self._event_broadcaster._context_manager_lock:
-            try:
-                if self._listen:
-                    self._event_broadcaster._listen_count -= 1
-                    # if this was last listener - we can stop the reading task
-                    if self._event_broadcaster._listen_count == 0:
-                        # Cancel task reading broadcast subscriptions
-                        if self._event_broadcaster._subscription_task is not None:
-                            logger.info("Cancelling broadcast listen task")
-                            self._event_broadcaster._subscription_task.cancel()
-                            self._event_broadcaster._subscription_task = None
-
-                if self._share:
-                    self._event_broadcaster._share_count -= 1
-                    # if this was last sharer - we can stop subscribing to internal events - we aren't sharing anymore
-                    if self._event_broadcaster._share_count == 0:
-                        # Unsubscribe from internal events
-                        logger.debug("Unsubscribing from ALL TOPICS")
-                        await self._event_broadcaster._unsubscribe_from_topics()
-
-            except:
-                logger.exception("Failed to exit EventBroadcaster context")
+    async def __aexit__(self, *exc: object) -> None:
+        await self._event_broadcaster.close(listen=self._listen, share=self._share)
 
 
 class EventBroadcaster:
-    """
-    Bridge EventNotifier to work across processes and machines by sharing their events through a broadcasting channel
+    """Bridge local notifications to another service through a shared channel.
 
-    Usage:
-    uri = "postgres://localhost:5432/db_name" #postgres example (also supports REDIS, Kafka, ...)
-    # start litsening for broadcast publications notifying the internal event-notifier, and subscribing to the internal notifier, broadcasting its notes
-    broadcaster = EventBroadcaster(uri, notifier):
-    async with broadcaster.get_context():
-        <Your Code>
+    Args:
+        broadcast_url: Backend URL, including the driver scheme.
+        notifier: Local notifier shared by this endpoint's subscribers.
+        channel: Broker channel carrying all application topics.
+        broadcast_type: Alternative broadcast transport implementation.
+        is_publish_only: Skip the reader when using the default context.
     """
 
     def __init__(
         self,
         broadcast_url: str,
-        notifier: EventNotifier,
-        channel="EventNotifier",
-        broadcast_type=None,
-        is_publish_only=False,
+        notifier: "EventNotifier",
+        channel: str = "EventNotifier",
+        broadcast_type: type[Broadcast] | None = None,
+        *,
+        is_publish_only: bool = False,
     ) -> None:
-        """
-
-        Args:
-            broadcast_url (str): the URL of the broadcasting service
-            notifier (EventNotifier): the event notifier managing our internal events - which will be bridge via the broadcaster
-            channel (str, optional): Channel name. Defaults to "EventNotifier".
-            broadcast_type (Broadcast, optional): Broadcast class to use. None - Defaults to Broadcast.
-            is_publish_only (bool, optional): [For default context] Should the broadcaster only transmit events and not listen to any. Defaults to False
-        """
-        # Broadcast init params
+        self.notifier = notifier
         self._broadcast_url = broadcast_url
         self._broadcast_type = broadcast_type or Broadcast
-        # Publish broadcast (initialized within async with statement)
-        self._sharing_broadcast_channel = None
-        # channel to operate on
         self._channel = channel
-        # Async-io task for reading broadcasts (initialized within async with statement)
-        self._subscription_task = None
-        # Uniqueue instance id (used to avoid reading own notifications sent in broadcast)
-        self._id = gen_uid()
-        # The internal events notifier
-        self._notifier = notifier
+        self._id = str(gen_uid())
         self._is_publish_only = is_publish_only
-        self._publish_lock = None
-        # used to track creation / removal of resources needed per type (reader task->listen, and subscription to internal events->share)
-        self._listen_count: int = 0
-        self._share_count: int = 0
-        # If we opt to manage the context directly (i.e. call async with on the event broadcaster itself)
-        self._context_manager = None
-        self._context_manager_lock = asyncio.Lock()
-        self._tasks = set()
-        self.listening_broadcast_channel = None
+        self._listen_count = 0
+        self._share_count = 0
+        self._lock = asyncio.Lock()
+        self._subscription_task: asyncio.Task[None] | None = None
+        self.listening_broadcast_channel: Broadcast | None = None
 
-    async def __broadcast_notifications__(self, subscription: Subscription, data):
-        """
-        Share incoming internal notifications with the entire broadcast channel
+    async def _broadcast(self, subscription: "Subscription", data: object) -> None:
+        note = BroadcastNotification(notifier_id=self._id, topics=[subscription.topic], data=data)
+        async with self._broadcast_type(self._broadcast_url) as publisher:
+            await publisher.publish(self._channel, note.model_dump_json())
 
-        Args:
-            subscription (Subscription): the subscription that got triggered
-            data: the event data
-        """
-        logger.info(
-            "Broadcasting incoming event: {}".format(
-                {"topic": subscription.topic, "notifier_id": self._id}
-            )
-        )
-        note = BroadcastNotification(
-            notifier_id=self._id, topics=[subscription.topic], data=data
-        )
+    async def connect(self, *, listen: bool = True, share: bool = True) -> None:
+        """Acquire a reader and/or outbound subscription, shared across nested callers."""
+        async with self._lock:
+            if listen:
+                await self.start_reader_task()
+            try:
+                if share and not self._share_count:
+                    await self.notifier.subscribe(self._id, ALL_TOPICS, self._broadcast)
+            except BaseException:
+                if listen and not self._listen_count:
+                    await self._stop_reader()
+                raise
+            self._listen_count += int(listen)
+            self._share_count += int(share)
 
-        # Publish event to broadcast
-        async with self._broadcast_type(
-            self._broadcast_url
-        ) as sharing_broadcast_channel:
-            await sharing_broadcast_channel.publish(
-                self._channel, pydantic_serialize(note)
-            )
+    async def close(self, *, listen: bool = True, share: bool = True) -> None:
+        """Release a matching acquisition, stopping resources when the last caller leaves."""
+        async with self._lock:
+            try:
+                if share and self._share_count:
+                    self._share_count -= 1
+                    if not self._share_count:
+                        await self.notifier.unsubscribe(self._id)
+            finally:
+                if listen and self._listen_count:
+                    self._listen_count -= 1
+                    if not self._listen_count:
+                        await self._stop_reader()
 
-    async def _subscribe_to_all_topics(self):
-        return await self._notifier.subscribe(
-            self._id, ALL_TOPICS, self.__broadcast_notifications__
-        )
-
-    async def _unsubscribe_from_topics(self):
-        return await self._notifier.unsubscribe(self._id)
-
-    def get_context(self, listen=True, share=True):
-        """
-        Create a new context manager you can call 'async with' on, configuring the broadcaster for listening, sharing, or both.
-
-        Args:
-            listen (bool, optional): Should we listen for events incoming from the broadcast channel. Defaults to True.
-            share (bool, optional): Should we share events with the broadcast channel. Defaults to True.
-
-        Returns:
-            EventBroadcasterContextManager: the context
-        """
+    def get_context(
+        self, *, listen: bool = True, share: bool = True
+    ) -> EventBroadcasterContextManager:
+        """Return a context that releases the requested resources on exit."""
         return EventBroadcasterContextManager(self, listen=listen, share=share)
 
-    def get_listening_context(self):
-        return EventBroadcasterContextManager(self, listen=True, share=False)
+    def get_listening_context(self) -> EventBroadcasterContextManager:
+        """Listen for messages without sharing local notifications."""
+        return self.get_context(share=False)
 
-    def get_sharing_context(self):
-        return EventBroadcasterContextManager(self, listen=False, share=True)
+    def get_sharing_context(self) -> EventBroadcasterContextManager:
+        """Share local messages without starting a reader."""
+        return self.get_context(listen=False)
 
-    async def __aenter__(self):
-        """
-        Convince caller (also backward compaltability)
-        """
-        if self._context_manager is None:
-            self._context_manager = self.get_context(listen=not self._is_publish_only)
-        return await self._context_manager.__aenter__()
+    async def __aenter__(self) -> Self:
+        await self.connect(listen=not self._is_publish_only)
+        return self
 
-    async def __aexit__(self, exc_type, exc, tb):
-        await self._context_manager.__aexit__(exc_type, exc, tb)
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close(listen=not self._is_publish_only)
 
-    async def start_reader_task(self):
-        """Spawn a task reading incoming broadcasts and posting them to the intreal notifier
-        Raises:
-            BroadcasterAlreadyStarted: if called more than once per context
-        Returns:
-            the spawned task
-        """
-        # Make sure a task wasn't started already
+    async def start_reader_task(self) -> asyncio.Task[None]:
+        """Connect once and return after the backend has registered our subscription."""
+        if self._subscription_task is not None and not self._subscription_task.done():
+            return self._subscription_task
+        channel = self._broadcast_type(self._broadcast_url)
+        try:
+            await channel.connect()
+        except Exception as exc:
+            # Never include the URL, user info or raw driver exception in logs.
+            logger.warning("Broadcast connection failed (%s)", type(exc).__name__)
+            raise
+        self.listening_broadcast_channel = channel
+        ready = asyncio.Event()
+        task = asyncio.create_task(self._read(channel, ready))
+        self._subscription_task = task
+        try:
+            await ready.wait()
+            if task.done():
+                await task
+        except BaseException:
+            await self._stop_reader()
+            raise
+        return task
+
+    async def _stop_reader(self) -> None:
+        task, self._subscription_task = self._subscription_task, None
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    def get_reader_task(self) -> asyncio.Task[None] | None:
+        """Get the shared reader task, if one was started."""
+        return self._subscription_task
+
+    async def wait_until_done(self) -> None:
+        """Wait for the current reader without cancelling it when the caller is cancelled."""
         if self._subscription_task is not None:
-            # we already started a task for this worker process
-            logger.debug(
-                "No need for listen task, already started broadcast listen task for this notifier"
-            )
-            return
+            await asyncio.shield(self._subscription_task)
 
-        # Init new broadcast channel for reading
+    async def _read(self, channel: Broadcast, ready: asyncio.Event) -> None:
         try:
-            if self.listening_broadcast_channel is None:
-                self.listening_broadcast_channel = self._broadcast_type(
-                    self._broadcast_url
-                )
-                await self.listening_broadcast_channel.connect()
-        except Exception as e:
-            logger.error(
-                f"Failed to connect to broadcast channel for reading incoming events: {e}"
-            )
-            raise e
-
-        # Trigger the task
-        logger.debug("Spawning broadcast listen task")
-        self._subscription_task = asyncio.create_task(self.__read_notifications__())
-        return self._subscription_task
-
-    def get_reader_task(self):
-        return self._subscription_task
-
-    async def __read_notifications__(self):
-        """
-        read incoming broadcasts and posting them to the intreal notifier
-        """
-        logger.debug("Starting broadcaster listener")
-        try:
-            # Subscribe to our channel
-            async with self.listening_broadcast_channel.subscribe(
-                channel=self._channel
-            ) as subscriber:
-                async for event in subscriber:
+            async with channel.subscribe(channel=self._channel) as subscriber:
+                ready.set()
+                # permit-broadcaster 0.2.7 declares an optional iterator but yields events.
+                async for event in cast("AsyncIterable[Event]", subscriber):
                     try:
-                        notification = BroadcastNotification.parse_raw(event.message)
-                        # Avoid re-publishing our own broadcasts
-                        if notification.notifier_id != self._id:
-                            logger.debug(
-                                "Handling incoming broadcast event: {}".format(
-                                    {
-                                        "topics": notification.topics,
-                                        "src": notification.notifier_id,
-                                    }
-                                )
-                            )
-                            # Notify subscribers of message received from broadcast
-                            task = asyncio.create_task(
-                                self._notifier.notify(
-                                    notification.topics,
-                                    notification.data,
-                                    notifier_id=self._id,
-                                )
-                            )
-
-                            self._tasks.add(task)
-
-                            def cleanup(task):
-                                self._tasks.remove(task)
-
-                            task.add_done_callback(cleanup)
-                    except:
-                        logger.exception("Failed handling incoming broadcast")
-                logger.info(
-                    "No more events to read from subscriber (underlying connection closed)"
-                )
+                        note = BroadcastNotification.model_validate_json(event.message)
+                    except ValidationError:
+                        logger.warning("Discarding an invalid broadcast notification")
+                        continue
+                    if note.notifier_id != self._id:
+                        await self.notifier.notify(note.topics, note.data, notifier_id=self._id)
+        except Exception as exc:
+            logger.warning("Broadcast reader stopped (%s)", type(exc).__name__)
+            raise
         finally:
-            if self.listening_broadcast_channel is not None:
-                await self.listening_broadcast_channel.disconnect()
-                self.listening_broadcast_channel = None
+            self.listening_broadcast_channel = None
+            ready.set()
+            await channel.disconnect()

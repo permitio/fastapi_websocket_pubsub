@@ -1,0 +1,10 @@
+title = "fastapi_websocket_pubsub"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "permit-api-key"
+description = "Permit API key"
+regex = '''permit_key_[A-Za-z0-9]{20,}'''
+keywords = ["permit_key_"]

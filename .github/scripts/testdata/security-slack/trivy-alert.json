@@ -1,0 +1,24 @@
+{
+  "SchemaVersion": 2,
+  "Results": [
+    {
+      "Target": "uv.lock",
+      "Type": "uv",
+      "Packages": [{ "Name": "fastapi" }, { "Name": "pytest" }],
+      "Vulnerabilities": [
+        { "PkgName": "example-client", "VulnerabilityID": "CVE-2026-1111", "Severity": "HIGH" }
+      ]
+    },
+    {
+      "Target": ".github/scripts/pnpm-lock.yaml",
+      "Type": "pnpm",
+      "Packages": [{ "Name": "typescript" }]
+    },
+    {
+      "Target": "lowest-direct/requirements.txt",
+      "Type": "pip",
+      "Packages": [{ "Name": "fastapi" }]
+    },
+    { "Target": "highest/requirements.txt", "Type": "pip", "Packages": [{ "Name": "fastapi" }] }
+  ]
+}

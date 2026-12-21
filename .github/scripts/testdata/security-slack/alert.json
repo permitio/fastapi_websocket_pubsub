@@ -1,0 +1,14 @@
+{
+  "advisories": {
+    "1": { "module_name": "demo-library", "severity": "low", "github_advisory_id": "GHSA-low" },
+    "2": {
+      "module_name": "demo-plugin",
+      "severity": "critical",
+      "github_advisory_id": "GHSA-critical"
+    }
+  },
+  "metadata": {
+    "totalDependencies": 12,
+    "vulnerabilities": { "info": 0, "low": 1, "moderate": 0, "high": 0, "critical": 1 }
+  }
+}
