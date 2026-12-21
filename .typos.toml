@@ -1,2 +1,2 @@
 [files]
-extend-exclude = ["uv.lock", ".github/scripts/pnpm-lock.yaml"]
+extend-exclude = ["uv.lock", "pnpm-lock.yaml"]

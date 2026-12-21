@@ -42,7 +42,7 @@ export function parseTrivy(value: unknown): (Finding | PythonFinding)[] {
     ['uv.lock', 'uv'],
     ['lowest-direct/requirements.txt', 'pip'],
     ['highest/requirements.txt', 'pip'],
-    ['.github/scripts/pnpm-lock.yaml', 'pnpm'],
+    ['pnpm-lock.yaml', 'pnpm'],
   ]);
   const findings: (Finding | PythonFinding)[] = [];
   for (const item of results) {

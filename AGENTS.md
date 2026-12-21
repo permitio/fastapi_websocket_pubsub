@@ -7,16 +7,16 @@ compatible with existing clients. Use [the contributor guide](CONTRIBUTING.md) f
 
 ```sh
 uv sync --locked --all-extras
-pnpm --dir .github/scripts audit --audit-level=low
-pnpm --dir .github/scripts install --frozen-lockfile --ignore-scripts
+pnpm audit --audit-level=low
+pnpm install --frozen-lockfile --ignore-scripts
 uv run --locked --all-extras prek install
 uv run --locked --all-extras ruff check .
 uv run --locked --all-extras ruff format --check .
 uv run --locked --all-extras ty check
 uv run --locked --all-extras pytest -q
 uv build --no-sources
-pnpm --dir .github/scripts run check
-pnpm --dir .github/scripts run test
+pnpm run check
+pnpm run test
 uv run --locked --all-extras prek run --all-files
 ```
 
@@ -28,7 +28,8 @@ uv run --locked --all-extras prek run --all-files
   clients, broker connections and tasks on every exit. Prefer loopback or in-memory transports.
 - Keep `examples/` and README code runnable. Use the [migration guide](MIGRATION.md) and
   [migration skill](skills/fastapi-websocket-pubsub-1-migration/SKILL.md) for 0.x consumers.
-- Regenerate lockfiles with uv or pnpm. Keep Node tools in `.github/scripts/`.
+- Regenerate lockfiles with uv or pnpm. Keep Node scripts in `.github/scripts/`
+  and their private package manifest and lockfile at the repository root.
 - Pin third-party actions to reviewed commit hashes. Test notifications offline. Never commit
   generated previews, credentials or live data. Report security issues privately.
 - Leave versions, releases and registry configuration alone unless explicitly asked to change them.

@@ -7,14 +7,14 @@ Use [GitHub issues][issues] for reproducible bugs and proposals. For security re
 ## Set up a checkout
 
 Install [uv][uv], Git, Bash, jq, Go for the hooks, and the Node.js and pnpm versions pinned in
-[the workflow tools manifest](.github/scripts/package.json). Node runs the automation only.
+[the workflow tools manifest](package.json). Node runs the automation only.
 The Python package requires Python 3.11 or later. uv selects the interpreter in
 [`.python-version`](.python-version) for development.
 
 ```sh
 uv sync --locked --all-extras
-pnpm --dir .github/scripts audit --audit-level=low
-pnpm --dir .github/scripts install --frozen-lockfile --ignore-scripts
+pnpm audit --audit-level=low
+pnpm install --frozen-lockfile --ignore-scripts
 uv run --locked --all-extras prek install
 ```
 
@@ -48,8 +48,8 @@ Render previews with synthetic inputs to inspect message formatting locally.
 The tests and previews use a simulated webhook. Keep the generated previews out of Git.
 
 ```sh
-pnpm --dir .github/scripts run check
-pnpm --dir .github/scripts run test
+pnpm run check
+pnpm run test
 node .github/scripts/slack-previews.ts
 ```
 

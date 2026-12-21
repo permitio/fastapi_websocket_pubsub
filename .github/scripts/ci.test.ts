@@ -256,7 +256,7 @@ test('Trivy distinguishes findings and incomplete scans from clean runs', (conte
   };
   const trees = [
     { Type: 'uv', Target: 'uv.lock', Packages: [{ Name: 'pytest' }, { Name: 'fastapi' }] },
-    { Type: 'pnpm', Target: '.github/scripts/pnpm-lock.yaml', Packages: [{ Name: 'typescript' }] },
+    { Type: 'pnpm', Target: 'pnpm-lock.yaml', Packages: [{ Name: 'typescript' }] },
     ...['highest', 'lowest-direct'].map((name) => ({
       Type: 'pip',
       Target: `${name}/requirements.txt`,
@@ -282,4 +282,27 @@ test('Trivy distinguishes findings and incomplete scans from clean runs', (conte
   assert.equal(run(withFinding('HIGH', '2')), 1);
   assert.equal(run(withFinding('HIGH', '')), 0);
   assert.equal(run(withFinding('MEDIUM', '2')), 0);
+});
+
+test('Dependabot tracks the private tooling package outside the workflow directory', () => {
+  const config = parse(readFileSync('.github/dependabot.yml', 'utf8')) as {
+    updates: {
+      'package-ecosystem': string;
+      directory: string;
+      ignore?: { 'dependency-name': string; 'update-types': string[] }[];
+    }[];
+  };
+  const npm = config.updates.find((entry) => entry['package-ecosystem'] === 'npm');
+  assert.equal(npm?.directory, '/');
+  assert.deepEqual(
+    npm.ignore?.find((entry) => entry['dependency-name'] === '@types/node')?.['update-types'],
+    ['version-update:semver-major'],
+  );
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {
+    private: boolean;
+    engines: { node: string };
+    devDependencies: { '@types/node': string };
+  };
+  assert.equal(pkg.private, true);
+  assert.equal(pkg.devDependencies['@types/node'].split('.')[0], pkg.engines.node.split('.')[0]);
 });
