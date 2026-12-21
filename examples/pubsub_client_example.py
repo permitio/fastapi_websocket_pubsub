@@ -1,36 +1,29 @@
-"""
-See pubsub_sever_example.py for running instructions
+"""Listen to either example server until the final event arrives."""
 
-A very simple client
-"""
 import asyncio
-import logging
 import os
-import sys
 
-sys.path.append(os.path.abspath(os.path.join(os.path.basename(__file__), "..")))
 from fastapi_websocket_pubsub import PubSubClient
 
 
-PORT = int(os.environ.get("PORT") or "8000")
+async def main() -> None:
+    """Subscribe to three topics and leave the connection on the last one."""
+    finished = asyncio.Event()
+
+    async def on_event(topic: str, data: object) -> None:
+        print(f"Received {topic} with data {data}")
+        if topic == "steel":
+            finished.set()
+
+    port = int(os.getenv("PORT", "8000"))
+    async with PubSubClient(
+        ["guns", "germs"], on_event, server_uri=f"ws://127.0.0.1:{port}/pubsub"
+    ) as client:
+        await client.wait_until_ready()
+        await client.subscribe("steel", on_event)
+        print(f"Listening. Visit http://127.0.0.1:{port}/trigger")
+        await finished.wait()
 
 
-async def on_events(data, topic):
-    print(f"running callback for {topic}!")
-
-
-async def main():
-    # Create a client and subscribe to topics
-    client = PubSubClient(["guns", "germs"], callback=on_events)
-
-    async def on_steel(data, topic):
-        print("running callback steel!")
-        print("Got data", data)
-        asyncio.create_task(client.disconnect())
-
-    client.subscribe("steel", on_steel)
-    client.start_client(f"ws://localhost:{PORT}/pubsub")
-    await client.wait_until_done()
-
-
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

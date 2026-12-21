@@ -81,9 +81,6 @@ target/
 profile_default/
 ipython_config.py
 
-# pyenv
-.python-version
-
 # pipenv
 #   According to pypa/pipenv#598, it is recommended to include Pipfile.lock in version control.
 #   However, in case of collaboration, if having platform-specific dependencies or dependencies
@@ -102,7 +99,8 @@ celerybeat.pid
 *.sage.py
 
 # Environments
-.env
+.env*
+!.env.example
 .venv
 env/
 venv/
@@ -131,3 +129,21 @@ dmypy.json
 # editors
 .vscode/
 .idea/
+.DS_Store
+
+# Local credentials and state
+*.pem
+*.key
+*.p12
+*.pfx
+*.tfstate*
+credentials*
+.pypirc
+.npmrc
+
+# Local checks and workflow previews
+.ruff_cache/
+.ty_cache/
+.pnpm-store/
+node_modules/
+slack-previews/

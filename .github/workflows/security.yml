@@ -1,0 +1,298 @@
+name: Security
+
+on:
+  schedule:
+    - cron: '29 8 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+concurrency:
+  group: security-${{ github.ref }}
+
+jobs:
+  python:
+    if: github.ref == 'refs/heads/master'
+    name: Audit locked Python packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .github/scripts/package.json
+          package-manager-cache: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          require-checksums: true
+          python-version: '3.13.18'
+          enable-cache: false
+      - name: Install the locked environment
+        run: uv sync --locked --all-extras
+      - name: Check locked dependencies for advisories
+        run: |
+          set -euo pipefail
+          status=0
+          report="${RUNNER_TEMP}/python.json"
+          bash .github/scripts/audit.sh "${report}" || status=$?
+          if ((status > 1)); then exit "${status}"; fi
+      - name: Save the dependency report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-audit
+          path: ${{ runner.temp }}/python.json
+          if-no-files-found: error
+          retention-days: 1
+
+  trivy:
+    if: github.ref == 'refs/heads/master'
+    name: Scan lockfiles and consumer dependency ranges
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          require-checksums: true
+          python-version: '3.13.18'
+          enable-cache: false
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+          cache: false
+      - name: Check lockfiles and published ranges
+        run: |
+          set -euo pipefail
+          status=0
+          report="${RUNNER_TEMP}/trivy.json"
+          bash .github/scripts/trivy.sh "${report}" || status=$?
+          if ((status > 1)); then exit "${status}"; fi
+      - name: Save the dependency report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-audit
+          path: ${{ runner.temp }}/trivy.json
+          if-no-files-found: error
+          retention-days: 1
+
+  audit:
+    if: github.ref == 'refs/heads/master'
+    name: Audit tooling dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .github/scripts/package.json
+          package-manager-cache: false
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        env:
+          npm_config_ignore_scripts: 'true'
+        with:
+          run_install: false
+          package_json_file: .github/scripts/package.json
+      - name: Check the lockfile for advisories
+        run: |
+          set -euo pipefail
+          status=0
+          report="${RUNNER_TEMP}/audit.json"
+          cd .github/scripts
+          pnpm audit --audit-level=low --json >"${report}" || status=$?
+          scan=0
+          node pnpm-audit.ts "${report}" "${status}" || scan=$?
+          if ((scan > 1)); then exit "${scan}"; fi
+      - name: Save the dependency report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-audit
+          path: ${{ runner.temp }}/audit.json
+          if-no-files-found: error
+          retention-days: 1
+
+  gitleaks:
+    if: github.ref == 'refs/heads/master'
+    name: Scan Git history
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    outputs:
+      findings: ${{ steps.scan.outputs.findings }}
+    steps:
+      - name: Check out the full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Gitleaks
+        run: bash .github/scripts/install-gitleaks.sh
+      - name: Scan all commits and redact matches
+        id: scan
+        run: bash .github/scripts/scan-history.sh
+      - name: Upload redacted findings to code scanning
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ runner.temp }}/gitleaks.sarif
+          category: gitleaks
+
+  notify:
+    name: Notify Slack
+    needs: [python, audit, trivy, gitleaks]
+    if: ${{ always() && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out source
+        if: ${{ always() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        if: ${{ always() }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .github/scripts/package.json
+          package-manager-cache: false
+      - name: Download the pip-audit report
+        id: python
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-audit
+          path: ${{ runner.temp }}/python
+      - name: Download the Trivy report
+        id: trivy
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trivy-audit
+          path: ${{ runner.temp }}/trivy
+      - name: Download the dependency report
+        id: download
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dependency-audit
+          path: ${{ runner.temp }}/audit
+      - name: Count open Dependabot pull requests
+        id: queue
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/dependabot-queue.sh
+      - name: Post the results to Slack
+        id: post
+        if: ${{ always() }}
+        env:
+          PYTHON_FILE: ${{ runner.temp }}/python/python.json
+          PYTHON_DOWNLOAD: ${{ steps.python.outcome }}
+          PYTHON_RESULT: ${{ needs.python.result }}
+          TRIVY_FILE: ${{ runner.temp }}/trivy/trivy.json
+          TRIVY_DOWNLOAD: ${{ steps.trivy.outcome }}
+          TRIVY_RESULT: ${{ needs.trivy.result }}
+          AUDIT_FILE: ${{ runner.temp }}/audit/audit.json
+          AUDIT_DOWNLOAD: ${{ steps.download.outcome }}
+          AUDIT_RESULT: ${{ needs.audit.result }}
+          GITLEAKS_RESULT: ${{ needs.gitleaks.result }}
+          GITLEAKS_FINDINGS: ${{ needs.gitleaks.outputs.findings }}
+          DEPENDABOT_OPEN: ${{ steps.queue.outputs.open }}
+          DEPENDABOT_OLDEST_DAYS: ${{ steps.queue.outputs.oldest_days }}
+          PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL: >-
+            ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+        run: node .github/scripts/security-slack.ts
+      - name: Post that the run failed
+        if: ${{ always() && steps.post.outcome != 'success' }}
+        shell: bash
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          SECRET_NAME: PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL
+          TITLE: ':rotating_light: Security alert: the weekly security scan failed'
+          DETAIL: >-
+            The weekly security scan of ${{ github.repository }} (${{ github.ref_name }})
+            could not post its results, so nothing is known about this week's scan.
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          webhook=""
+          read -r webhook <<<"${WEBHOOK}" || true
+          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
+          if [[ -z ${webhook} ]]; then
+            if [[ ${GITHUB_REPOSITORY} == "permitio/fastapi_websocket_pubsub" &&
+                  ${GITHUB_EVENT_NAME} != pull_request* ]]; then
+              echo "::error title=Slack not configured::${not_set}"
+              exit 1
+            fi
+            echo "::notice title=Slack not configured::${not_set}"
+            exit 0
+          fi
+          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
+            echo "::error title=Slack post failed::Invalid Slack URL in ${SECRET_NAME}."
+            exit 1
+          fi
+          payload="${RUNNER_TEMP}/slack-run-failed.json"
+          detail=${DETAIL}
+          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
+          # kept on one line, and can neither ping, link nor format itself. It is cut after
+          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
+          # character is an emoji, which counts as two.
+          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
+            def inert:
+              gsub("[\t\n\r\u000b\u000c\u0085\u2028\u2029]+"; " ")
+              | gsub("[[:cntrl:]]|\\p{Cf}"; "")
+              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
+              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
+              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
+            def fit:
+              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
+              else . end;
+            {
+              text: $title,
+              blocks: [
+                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
+                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
+                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
+              ],
+              unfurl_links: false,
+              unfurl_media: false
+            }' >"${payload}"
+          # The webhook reaches curl in a config it reads from a pipe, not on its command
+          # line, which every process on the runner can read. The check above leaves it no
+          # quote or backslash, which the config would read as its own syntax.
+          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
+            --header 'Content-Type: application/json' --data-binary "@${payload}" \
+            --config <(printf 'url = "%s"\n' "${webhook}") >/dev/null; then
+            echo "::error title=Slack post failed::Check ${SECRET_NAME} and webhook access."
+            exit 1
+          fi
+          echo "Posted that the run failed to Slack."

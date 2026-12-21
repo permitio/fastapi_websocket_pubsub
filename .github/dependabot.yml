@@ -1,11 +1,57 @@
-# To get started with Dependabot version updates, you'll need to specify which
-# package ecosystems to update and where the package manifests are located.
-# Please see the documentation for all configuration options:
-# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
-
 version: 2
 updates:
-  - package-ecosystem: "python" # See documentation for possible values
-    directory: "/" # Location of package manifests
-    schedule:
-      interval: "weekly"
+  - package-ecosystem: uv
+    directory: /
+    versioning-strategy: increase
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7, semver-major-days: 14 }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: deps, prefix-development: deps-dev }
+    groups:
+      python-tooling:
+        patterns: [ruff, ty, "pytest*", "coverage*", pip-audit, prek]
+        update-types: [minor, patch]
+      python-minor-and-patch:
+        update-types: [minor, patch]
+      python-security:
+        applies-to: security-updates
+        patterns: ['*']
+  - package-ecosystem: npm
+    directory: /.github/scripts
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7, semver-major-days: 14 }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: deps, prefix-development: deps-dev }
+    groups:
+      tooling:
+        dependency-type: development
+        update-types: [minor, patch]
+      minor-and-patch:
+        update-types: [minor, patch]
+      security:
+        applies-to: security-updates
+        patterns: ['*']
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: deps }
+    groups:
+      action-minor-and-patch:
+        update-types: [minor, patch]
+      action-security:
+        applies-to: security-updates
+        patterns: ['*']
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: deps }
+    groups:
+      hook-minor-and-patch:
+        update-types: [minor, patch]
+      hook-security:
+        applies-to: security-updates
+        patterns: ['*']

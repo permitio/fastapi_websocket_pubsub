@@ -1,0 +1,98 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import", "unicorn"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn",
+    "pedantic": "warn",
+    "style": "warn"
+  },
+  "ignorePatterns": ["coverage/**", "node_modules/**"],
+  "env": {
+    "builtin": true,
+    "node": true
+  },
+  "rules": {
+    "max-params": ["warn", 5],
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "group": [".", "..", "./**", "../**"],
+            "message": "Use package imports such as #ci/."
+          }
+        ]
+      }
+    ],
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
+      }
+    ],
+    "curly": ["warn", "multi-line"],
+    "eqeqeq": [
+      "warn",
+      "always",
+      {
+        "null": "ignore"
+      }
+    ],
+    "func-style": [
+      "warn",
+      "declaration",
+      {
+        "allowArrowFunctions": true
+      }
+    ],
+    "id-length": [
+      "warn",
+      {
+        "exceptions": ["_", "a", "b"],
+        "exceptionPatterns": ["^[A-Z]$"]
+      }
+    ],
+    "import/consistent-type-specifier-style": ["warn", "prefer-top-level-if-only-type-imports"],
+    "one-var": ["warn", "never"],
+    "sort-imports": [
+      "warn",
+      {
+        "ignoreCase": true,
+        "ignoreDeclarationSort": true
+      }
+    ],
+    "unicorn/no-useless-undefined": [
+      "warn",
+      {
+        "checkArguments": false
+      }
+    ],
+    // These ESM scripts use Node builtins and named exports. JSON nulls and template
+    // placeholders are part of the wire and CI formats. Async callbacks must reject on error.
+    "capitalized-comments": "off",
+    "import/exports-last": "off",
+    "import/group-exports": "off",
+    "import/no-named-export": "off",
+    "import/no-nodejs-modules": "off",
+    "import/prefer-default-export": "off",
+    "init-declarations": "off",
+    "no-template-curly-in-string": "off",
+    "prefer-named-capture-group": "off",
+    "require-await": "off",
+    "typescript/consistent-indexed-object-style": "off",
+    "typescript/method-signature-style": "off",
+    "unicorn/no-null": "off",
+    // Keep related handlers and fixtures together. Preserve wire order and HTTP status literals.
+    "max-lines": "off",
+    "max-lines-per-function": "off",
+    "max-statements": "off",
+    "no-continue": "off",
+    "no-magic-numbers": "off",
+    "no-ternary": "off",
+    "sort-keys": "off",
+    "unicorn/no-await-expression-member": "off",
+    "unicorn/no-nested-ternary": "off"
+  }
+}

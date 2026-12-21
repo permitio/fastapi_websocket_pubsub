@@ -1,0 +1,46 @@
+# Migrating from 0.x to 1.0
+
+These changes apply to the [published 1.0 series][history]. For an agent-assisted upgrade, use
+[the 1.0 migration skill][skill].
+
+## P1. Check Python and WebSockets
+
+The 1.0 releases require Python 3.9 or later and `websockets` 14 or later. Check application
+manifests, server images and CI before refreshing the lockfile. A project pinned to Python 3.8
+may still resolve an older 0.x release. Check the actual environment after installing.
+
+```sh
+uv pip show fastapi-websocket-pubsub
+```
+
+## P2. Choose broker drivers
+
+The 0.3 releases installed all broker drivers. In 1.0, single-process applications can keep
+the base requirement. A server passing a broadcaster URL must select the corresponding extra.
+
+| Broker | Requirement for the 1.0 series |
+| --- | --- |
+| Redis | `fastapi-websocket-pubsub[redis]>=1.0,<1.1` |
+| PostgreSQL | `fastapi-websocket-pubsub[postgres]>=1.0,<1.1` |
+| Kafka | `fastapi-websocket-pubsub[kafka]>=1.0,<1.1` |
+| Multiple drivers | `fastapi-websocket-pubsub[all]>=1.0,<1.1` |
+
+Install the extra on every participating worker. Start two workers with a test broker, subscribe
+on one, publish through the other, and check that the subscriber receives the expected message.
+
+## P3. Check subscriptions and logging
+
+Keep the `fastapi_websocket_pubsub` import. Await readiness before publishing. A client callback
+accepts both `topic` and `data` keywords. The 1.0.1 client can unsubscribe while connected.
+Payload logs moved to debug level. Use a synthetic event in tests and avoid enabling debug logs
+on sensitive topics.
+
+## Working from source
+
+The current checkout requires Python 3.11 or newer and Pydantic 2. Check
+[`pyproject.toml`](pyproject.toml) for dependency bounds. Pass client connection hooks,
+`server_uri`, endpoint remote ID and disconnect options as keyword arguments. Use
+[the development setup](CONTRIBUTING.md) and test your application against that environment.
+
+[history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
+[skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md

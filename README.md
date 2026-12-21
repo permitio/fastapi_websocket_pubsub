@@ -1,163 +1,184 @@
-<p align="center">
-<img src="https://i.ibb.co/NV6wmy8/pubsub.png" width="55%" alt="pubsub" border="0">
-</p>
+# FastAPI WebSocket Pub/Sub
 
-#
+Send events from a FastAPI application to Python clients subscribed to a topic. A single
+WebSocket carries many topics in both directions. One process needs no broker. Multiple
+workers can share events through Redis, PostgreSQL or Kafka.
 
-# ⚡🗞️ FastAPI Websocket Pub/Sub 
+[CI results][ci] [![PyPI][pypi-badge]][pypi]
 
-<a href="https://github.com/permitio/fastapi_websocket_pubsub/actions?query=workflow%3ATests" target="_blank">
-    <img src="https://github.com/permitio/fastapi_websocket_pubsub/workflows/Tests/badge.svg?branch=master" alt="Tests">
-</a>
+## See a live event
 
-<a href="https://pypi.org/project/fastapi-websocket-pubsub/" target="_blank">
-    <img src="https://img.shields.io/pypi/v/fastapi-websocket-pubsub?color=%2331C654&label=PyPi%20package" alt="Package">
-</a>
-<a href="https://pepy.tech/project/fastapi-websocket-pubsub" target="_blank">
-    <img src="https://static.pepy.tech/personalized-badge/fastapi-websocket-pubsub?period=total&units=international_system&left_color=black&right_color=blue&left_text=Downloads" alt="Downloads">
-</a>
+Use three terminals in the same directory. This example binds to loopback and needs no
+credentials. It sends one order update, displays the topic and payload, then closes the client.
 
+### 1. Start a server
 
-A fast and durable Pub/Sub channel over Websockets.
-The easiest way to create a live publish / subscribe multi-cast over the web.
+Install the [published package][pypi] in an empty directory with [uv][uv].
 
-Supports and tested on Python >= 3.7 
-
-As seen at <a href="https://www.youtube.com/watch?v=KP7tPeKhT3o" target="_blank">PyCon IL 2021</a> and <a href="https://www.youtube.com/watch?v=IuMZVWEUvGs" target="_blank">EuroPython 2021</a>
-
-
-## Installation 🛠️
-```
-pip install fastapi_websocket_pubsub
+```sh
+uv venv --python 3.13
+source .venv/bin/activate
+uv pip install fastapi-websocket-pubsub uvicorn
 ```
 
+Save this as `server.py`.
 
-## Intro
-The classic pub/sub pattern made easily accessible and scalable over the web and across your cloud in realtime; while enjoying the benefits of FastAPI (e.g. dependency injection).
-
-FastAPI + WebSockets + PubSub ==  ⚡💪 ❤️
-
-
-- Subscribe
-    - Clients subscribe to topics (arbitrary strings) and receive relevant events along with structured data (serialized with Pydantic).
-        ```python
-        # Callback to be called upon event being published on server
-        async def on_event(data):
-            print("We got an event! with data- ", data)
-        # Subscribe for the event 
-        client.subscribe("my event", on_event)
-        ```
-
-- Publish 
-    - Directly from server code to connected clients. 
-        ```python
-        app = FastAPI() 
-        endpoint = PubSubEndpoint()
-        endpoint.register_route(app, path="/pubsub")
-        endpoint.publish(["my_event_topic"], data=["my", "data", 1])
-        ```
-    - From client to client (through the servers)
-        ```python 
-        async with PubSubClient(server_uri="ws://localhost/pubsub") as client:
-            endpoint.publish(["my_event_topic"], data=["my", "data", 1])
-        ```    
-    - Across server instances (using [broadcaster](https://pypi.org/project/broadcaster/) and a backend medium (e.g. Redis, Kafka, ...))
-        - No matter which server a client connects to - it will get the messages it subscribes to
-        ```python
-        app = FastAPI() 
-        endpoint = PubSubEndpoint(broadcaster="postgres://localhost:5432/")
-        
-        @app.websocket("/pubsub")
-        async def websocket_rpc_endpoint(websocket: WebSocket):
-            await endpoint.main_loop(websocket)
-        ```
-        see [examples/pubsub_broadcaster_server_example.py](examples/pubsub_broadcaster_server_example.py) for full usage example
-        Note: Requires install with dependencies e.g. `pip install fastapi_websocket_pubsub[redis]`, `pip install fastapi_websocket_pubsub[postgres]`, `pip install fastapi_websocket_pubsub[kafka]` or `pip install fastapi_websocket_pubsub[all]` to get support for all three backends
-
-
-
-## Usage example (server publishing following HTTP trigger):
-In the code below, a client connects to the server and subscribes to a topic named "triggered".
-Aside from PubSub websocket, the server also exposes a regular http route, which triggers publication of the event. 
-
-### Server:
 ```python
-import asyncio
-import uvicorn
 from fastapi import FastAPI
-from fastapi.routing import APIRouter
 
 from fastapi_websocket_pubsub import PubSubEndpoint
-app =  FastAPI()
-# Init endpoint
+
+app = FastAPI()
 endpoint = PubSubEndpoint()
-# register the endpoint on the app
 endpoint.register_route(app, "/pubsub")
-# Register a regular HTTP route
-@app.get("/trigger")
-async def trigger_events():
-    # Upon request trigger an event
-    endpoint.publish(["triggered"])
+
+
+@app.post("/ship/{order_id}")
+async def ship(order_id: int):
+    await endpoint.publish(["orders.shipped"], data={"order_id": order_id})
+    return {"order_id": order_id}
 ```
-### Client:
+
+```sh
+uvicorn server:app --host 127.0.0.1 --port 8000
+```
+
+### 2. Subscribe to the topic
+
+Save this as `client.py`. The client waits for the connection and the subscription before
+printing `Ready`. The callback receives the event as two keyword arguments, `topic` and `data`.
+
 ```python
+import asyncio
+
 from fastapi_websocket_pubsub import PubSubClient
-# Callback to be called upon event being published on server
-async def on_trigger(data):
-    print("Trigger URL was accessed")
 
-async with PubSubClient(server_uri="ws://localhost/pubsub") as client:
-    # Subscribe for the event 
-    client.subscribe("triggered", on_trigger)
 
+async def main():
+    received = asyncio.Event()
+
+    async def on_shipped(*, topic, data):
+        print(topic, data)
+        received.set()
+
+    async with PubSubClient(server_uri="ws://127.0.0.1:8000/pubsub") as client:
+        await client.wait_until_ready()
+        await client.subscribe("orders.shipped", on_shipped)
+        print("Ready")
+        await received.wait()
+
+
+asyncio.run(main())
 ```
 
-## More Examples
-- See the [examples](/examples) and [tests](/tests) folders for more server and client examples.
-- See [fastapi-websocket-rpc depends example](https://github.com/permitio/fastapi_websocket_rpc/blob/master/tests/fast_api_depends_test.py) to see how to combine with FASTAPI dependency injections
+Run it in the second terminal.
 
-## What can I do with this?
-The combination of Websockets, and bi-directional Pub/Sub is  ideal to create realtime data propagation solution at scale over the web. 
- - Update mechanism
- - Remote control mechanism
- - Data processing
- - Distributed computing
- - Realtime communications over the web   
+```sh
+source .venv/bin/activate
+python client.py
+```
 
+### 3. Publish the event
 
-## Foundations:
+When the client prints `Ready`, send a request in the third terminal.
 
-- Based on [fastapi-websocket-rpc](https://github.com/permitio/fastapi_websocket_rpc) for a robust realtime bidirectional channel
+```sh
+curl --fail --request POST http://127.0.0.1:8000/ship/42
+```
 
-- Based on [broadcaster](https://pypi.org/project/broadcaster/) for syncing server instances
+The second terminal should print `orders.shipped {'order_id': 42}`. Start the client again
+to receive another event. Use Ctrl+C to stop the server.
 
-- Server Endpoint:
+## Use it in an application
 
-    - Based on [FastAPI](https://github.com/tiangolo/fastapi): enjoy all the benefits of a full ASGI platform, including Async-io and dependency injections (for example to authenticate connections)
+- **Publish from a client.** After `await client.wait_until_ready()`, use
+  `await client.publish(["orders.shipped"], data={"order_id": 42})` to reach other subscribers.
+- **Change subscriptions.** Keep the client context open and call
+  `await client.unsubscribe("orders.shipped")` when you no longer need that topic.
+- **Share events between processes.** Install the driver extra on every server and give each
+  instance the same broker URL through `PubSubEndpoint(broadcaster=os.environ["BROADCAST_URL"])`.
+  On 1.0.1, call `await endpoint.main_loop(websocket)` from a FastAPI WebSocket route to
+  start the bridge. The source checkout handles this in `endpoint.register_route(app)`.
+  Keep credentials out of source files and logs.
+- **Handle disconnects.** The client can reconnect and resubscribe. If a missed event matters,
+  fetch the current state on reconnect. The library doesn't keep a replay log.
+- **Protect the routes.** The example accepts local clients and publishers without authentication.
+  Authenticate the WebSocket and HTTP routes, authorize each publish and subscription, and use
+  `wss://` for network connections. Choose topic names that don't expose personal data.
 
-    - Based on [Pydantic](https://pydantic-docs.helpmanual.io/): easily serialize structured data as part of RPC requests and responses. Simply Pass Pydantic data models as PubSub published data to have it available as part of an event. 
+| Server backend | Install in the active environment |
+| --- | --- |
+| Redis | `uv pip install 'fastapi-websocket-pubsub[redis]'` |
+| PostgreSQL | `uv pip install 'fastapi-websocket-pubsub[postgres]'` |
+| Kafka | `uv pip install 'fastapi-websocket-pubsub[kafka]'` |
+| All three | `uv pip install 'fastapi-websocket-pubsub[all]'` |
 
-- Client :
-    - Based on [Tenacity](https://tenacity.readthedocs.io/en/latest/index.html): allowing configurable retries to keep to connection alive
-        - see WebSocketRpcClient.__init__'s retry_config 
+## Configure a server from source
 
-    - Based on python [websockets](https://websockets.readthedocs.io/en/stable/intro.html) - a more comprehensive client than the one offered by FastAPI
+The following APIs describe the current checkout. See [Contributing][contributing] for setup.
 
-## Logging 
-fastapi-websocket-pubsub uses fastapi-websocket-rpc for logging config.
-It provides a helper logging module to control how it produces logs for you.
-See [fastapi_websocket_rpc/logger.py](fastapi_websocket_rpc/logger.py).
-Use ```logging_config.set_mode``` or the 'WS_RPC_LOGGING' environment variable to choose the logging method you prefer.
-Or override completely via default logging config (e.g. 'logging.config.dictConfig'), all logger name start with: 'fastapi.ws_rpc.pubsub'
+### Set the broker channel
 
-example:
+A channel carries **all** topics shared by a group of servers. Choose the same channel and URL
+for those servers. Clients still subscribe to individual topics such as `orders.shipped`.
+Use an explicit bridge when you want a channel other than the default `EventNotifier`.
+
 ```python
-# set RPC to log like UVICORN
-from fastapi_websocket_rpc.logger import logging_config, LoggingModes
-logging_config.set_mode(LoggingModes.UVICORN)
+import os
+
+from fastapi_websocket_pubsub import EventBroadcaster, EventNotifier, PubSubEndpoint
+
+bridge = EventBroadcaster(os.environ["BROADCAST_URL"], EventNotifier(), channel="orders")
+endpoint = PubSubEndpoint(broadcaster=bridge)
 ```
 
-## Pull requests - welcome!
-- Please include tests for new features 
+Register this endpoint on the application as above. The endpoint shares the bridge's notifier.
+For a bridge managed separately, use `async with bridge:` or pair each `await bridge.connect()`
+with `await bridge.close()` in a `finally` block.
+
+### Supply a WebSocket serializer
+
+Configure a [WebSocket RPC][rpc] endpoint first and pass it to `PubSubEndpoint`. This helper
+accepts a serializer class implementing the RPC socket interface.
+
+```python
+from fastapi_websocket_rpc import WebsocketRPCEndpoint
+
+from fastapi_websocket_pubsub import PubSubEndpoint
 
 
+def make_endpoint(socket_class):
+    rpc = WebsocketRPCEndpoint(serializing_socket_cls=socket_class)
+    return PubSubEndpoint(endpoint=rpc)
+```
+
+Both peers must agree on the wire format. Use default RPC methods or a subclass of
+`RpcEventServerMethods` on the supplied endpoint.
+
+## Test a checkout
+
+Development on `master` requires Python 3.11 or later. In a fresh terminal at the repository root,
+use the pinned Python version and locked dependencies.
+
+```sh
+uv sync --locked --all-extras
+uv run --locked --all-extras pytest -q
+```
+
+See [examples][examples], [tests][tests] and the underlying [WebSocket RPC library][rpc].
+For development, publishing and upgrades, see [Contributing][contributing],
+[the changelog][changes] and [the migration guide][migration].
+Report vulnerabilities [privately][security]. This project uses the [MIT license][license].
+
+[ci]: https://github.com/permitio/fastapi_websocket_pubsub/actions/workflows/tests.yml
+[pypi-badge]: https://img.shields.io/pypi/v/fastapi-websocket-pubsub
+[pypi]: https://pypi.org/project/fastapi-websocket-pubsub/
+[uv]: https://docs.astral.sh/uv/
+[examples]: https://github.com/permitio/fastapi_websocket_pubsub/tree/master/examples
+[tests]: https://github.com/permitio/fastapi_websocket_pubsub/tree/master/tests
+[rpc]: https://github.com/permitio/fastapi_websocket_rpc
+[contributing]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/CONTRIBUTING.md
+[changes]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/CHANGELOG.md
+[migration]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/MIGRATION.md
+[security]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/SECURITY.md
+[license]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/LICENSE

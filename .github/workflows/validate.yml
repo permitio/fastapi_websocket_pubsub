@@ -1,0 +1,191 @@
+name: Validate distributions
+
+on:
+  workflow_call:
+    outputs:
+      digest:
+        value: ${{ jobs.build.outputs.digest }}
+      artifact:
+        value: ${{ jobs.build.outputs.artifact }}
+      version:
+        value: ${{ jobs.build.outputs.version }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  check:
+    name: Prek, dependency audits and workflow tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          require-checksums: true
+          python-version: '3.13.18'
+          enable-cache: false
+      - name: Require a stable release of a merged commit
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+          if [[ $PRERELEASE != false || ! $RELEASE_TAG =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::Expected a stable release tag of the form x.y.z or vx.y.z.'
+            exit 1
+          fi
+          version=$(uv version --short --locked --no-sync)
+          if [[ ${RELEASE_TAG#v} != "$version" ]]; then
+            echo '::error::The tag does not match the version in pyproject.toml.'
+            exit 1
+          fi
+      - name: Inspect workflow security
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github/workflows
+          version: '1.33.1'
+          online-audits: true
+          advanced-security: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .github/scripts/package.json
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        env:
+          npm_config_ignore_scripts: 'true'
+        with:
+          package_json_file: .github/scripts/package.json
+          run_install: false
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+          cache: false
+      - name: Scan the lockfiles and consumer dependency ranges
+        run: bash .github/scripts/trivy.sh "$RUNNER_TEMP/trivy.json"
+      - name: Check the workflow tools against npm advisories
+        run: |
+          status=0
+          pnpm --dir .github/scripts audit --audit-level=low --json \
+            >"$RUNNER_TEMP/pnpm.json" || status=$?
+          node .github/scripts/pnpm-audit.ts "$RUNNER_TEMP/pnpm.json" "$status"
+      - run: pnpm --dir .github/scripts install --frozen-lockfile --ignore-scripts
+      - run: uv sync --locked --all-extras
+      - run: bash .github/scripts/audit.sh "$RUNNER_TEMP/python.json"
+      - run: uv run --locked --all-extras prek run --all-files --show-diff-on-failure
+      - run: pnpm --dir .github/scripts run test
+
+  test:
+    name: Python ${{ matrix.python }} (${{ matrix.resolution }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12', '3.13', '3.14', '3.15']
+        resolution: [lowest-direct, highest]
+        include:
+          - python: '3.13.18'
+            resolution: locked
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          require-checksums: true
+          python-version: ${{ matrix.python }}
+          activate-environment: true
+          enable-cache: false
+      - name: Install locked dependencies
+        if: matrix.resolution == 'locked'
+        run: uv sync --locked --all-extras
+      - name: Resolve the published dependency ranges
+        if: matrix.resolution != 'locked'
+        env:
+          RESOLUTION: ${{ matrix.resolution }}
+        run: |
+          uv pip compile --quiet --no-sources --all-extras --exclude-newer false \
+            --resolution "$RESOLUTION" pyproject.toml -o "$RUNNER_TEMP/requirements.txt"
+          uv pip install --no-sources --all-extras --exclude-newer false --group dev \
+            -c "$RUNNER_TEMP/requirements.txt" -r pyproject.toml
+      - name: Require tests to pass without skips
+        run: |
+          python -m pytest -q --junitxml="$RUNNER_TEMP/tests.xml"
+          python -m coverage report
+          python -I - "$RUNNER_TEMP/tests.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          tests = ET.parse(sys.argv[1]).findall(".//testcase")
+          if not tests or any(case.find("skipped") is not None for case in tests):
+              raise SystemExit("Expected a nonempty test suite with no skips")
+          PY
+      - name: Check changed statements and report public API changes
+        if: github.event_name == 'pull_request' && matrix.resolution == 'locked'
+        run: |
+          python -m coverage json -o "$RUNNER_TEMP/coverage.json"
+          python .github/scripts/check-coverage.py "$RUNNER_TEMP/coverage.json"
+
+  build:
+    name: Build and install the distributions
+    needs: [check, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+      version: ${{ steps.pack.outputs.version }}
+      artifact: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          require-checksums: true
+          python-version: '3.13.18'
+          enable-cache: false
+      - name: Build from clean source and check contents
+        run: |
+          uv build --no-sources
+          uv run --no-project python -I .github/scripts/check-dist.py
+      - name: Verify imports from the wheel in a fresh environment
+        run: |
+          uv venv
+          wheel=(dist/*.whl)
+          uv pip install --no-sources --exclude-newer false "${wheel[0]}[all]"
+          .venv/bin/python -I -c 'import fastapi_websocket_pubsub'
+          uv pip check
+      - name: Record the exact distributions and runtime dependency inventory
+        id: pack
+        run: |
+          uv export --locked --all-extras --no-dev --format cyclonedx1.5 -o sbom.cdx.json --quiet
+          jq -e 'any(.components[]; .name == "fastapi")' sbom.cdx.json
+          sha256sum dist/*.whl dist/*.tar.gz sbom.cdx.json > SHA256SUMS
+          version=$(uv version --short --locked --no-sync)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Retain the tested package
+        id: archive
+        if: github.event_name == 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ github.run_attempt }}
+          path: |
+            dist/*.tar.gz
+            dist/*.whl
+            SHA256SUMS
+            sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 30
