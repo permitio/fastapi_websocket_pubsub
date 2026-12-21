@@ -31,6 +31,8 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
+          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
           python-version: '3.13.18'
           enable-cache: false
       - name: Require a stable release of a merged commit
@@ -105,6 +107,8 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
+          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
           python-version: ${{ matrix.python }}
           activate-environment: true
           enable-cache: false
@@ -154,6 +158,8 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
+          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
           python-version: '3.13.18'
           enable-cache: false
       - name: Build from clean source and check contents
