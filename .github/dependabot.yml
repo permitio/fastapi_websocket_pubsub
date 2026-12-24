@@ -41,7 +41,8 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly, day: monday }
-    cooldown: { default-days: 7 }
+    # The cooldown is for releases that others publish. These actions are Permit's own.
+    cooldown: { default-days: 7, exclude: ['permitio/actions*'] }
     open-pull-requests-limit: 5
     commit-message: { prefix: deps }
     groups:

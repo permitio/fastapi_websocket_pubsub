@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { InputError } from '#ci/slack.ts';
+import { InputError } from '#ci/input-error.ts';
 
 const severityOrder = ['critical', 'high', 'moderate', 'low', 'info'] as const;
 

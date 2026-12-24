@@ -33,5 +33,5 @@ uv run --locked --all-extras prek run --all-files
 - Regenerate lockfiles with uv or pnpm. Keep Node scripts in `.github/scripts/`
   and their private package manifest and lockfile at the repository root.
 - Pin third-party actions to reviewed commit hashes. Test notifications offline. Never commit
-  generated previews, credentials or live data. Report security issues privately.
+  credentials or live data. Report security issues privately.
 - Leave versions, releases and registry configuration alone unless explicitly asked to change them.

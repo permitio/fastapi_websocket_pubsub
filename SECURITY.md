@@ -17,9 +17,11 @@ Security fixes target the latest stable minor series on [PyPI][pypi]. If you use
 version, please include its version number and whether the issue reproduces on the latest
 release.
 
-Maintainers follow up privately to investigate the report. Once they confirm a vulnerability,
-they coordinate a fix and disclosure with the reporter. Please keep the details private until
-the fixed package and accompanying GitHub security advisory are available.
+We respond within 7 calendar days of receiving a report. For confirmed vulnerabilities, we
+publish a fix or a security advisory within 90 days of the report.
+
+We coordinate disclosure privately with the reporter. Please keep details private until the
+fix or advisory is available.
 
 [report]: https://github.com/permitio/fastapi_websocket_pubsub/security/advisories/new
 [pypi]: https://pypi.org/project/fastapi-websocket-pubsub/

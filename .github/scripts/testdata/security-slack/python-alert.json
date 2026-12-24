@@ -1,6 +1,0 @@
-{
-  "dependencies": [
-    { "name": "example-client", "version": "1.2.3", "vulns": [{ "id": "PYSEC-2020-01" }] }
-  ],
-  "fixes": []
-}

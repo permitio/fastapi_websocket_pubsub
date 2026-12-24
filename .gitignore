@@ -141,9 +141,8 @@ credentials*
 .pypirc
 .npmrc
 
-# Local checks and workflow previews
+# Local checks
 .ruff_cache/
 .ty_cache/
 .pnpm-store/
 node_modules/
-slack-previews/
