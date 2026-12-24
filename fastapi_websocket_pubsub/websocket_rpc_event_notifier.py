@@ -20,6 +20,9 @@ CLOSE_TIMEOUT = 10.0
 # "Try again later": the peer lost events, so it should connect again and catch up.
 TRY_AGAIN_LATER = 1013
 
+# What a queued message takes in memory besides its topic and data.
+MESSAGE_OVERHEAD_BYTES = 1024
+
 EVENT_DATA = TypeAdapter[object](object)
 
 
@@ -31,8 +34,9 @@ class DeliveryLimits:
         reply_timeout: Seconds without any acknowledgement while messages are pending. Each
             acknowledgement starts the time again, so a peer may take longer for a burst.
         max_pending: Messages the peer has not acknowledged.
-        max_pending_bytes: Size of the data of those messages as compact JSON. A peer with
-            nothing pending always gets one message, whatever its size.
+        max_pending_bytes: Size of those messages: the data as compact JSON, the topic and
+            1 KiB for each message. A peer with nothing pending always gets one message, whatever
+            its size.
     """
 
     reply_timeout: float | None = 60.0
@@ -52,7 +56,7 @@ class PendingDeliveries(NamedTuple):
 
     Attributes:
         messages: Messages queued or sent.
-        size: Bytes of their data as compact JSON.
+        size: Bytes they count towards max_pending_bytes.
         silent_seconds: Time since the last acknowledgement, or since the first message.
     """
 
@@ -149,7 +153,8 @@ class WebSocketRpcEventNotifier(EventNotifier):
             return
         for subscription in subscriptions:
             if subscription.channel is not None and not subscription.channel.isClosed():
-                self._enqueue(subscription.channel, _Message(subscription, snapshot, len(encoded)))
+                size = MESSAGE_OVERHEAD_BYTES + len(subscription.topic) + len(encoded)
+                self._enqueue(subscription.channel, _Message(subscription, snapshot, size))
 
     def _enqueue(self, channel: RpcChannel, message: _Message) -> None:
         loop = asyncio.get_running_loop()

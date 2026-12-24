@@ -264,7 +264,7 @@ async def test_peer_past_max_pending_bytes_is_closed() -> None:
     await notifier.notify("orders", "x" * 100)
     await drain()
     pending = notifier.pending(peer)
-    assert (pending.messages, pending.size) == (1, 102)
+    assert (pending.messages, pending.size) == (1, 1024 + len("orders") + 102)
     assert not peer.isClosed()
     await notifier.notify("orders", 1)
     await drain()
@@ -666,3 +666,17 @@ async def test_connection_that_stops_reading_is_unsubscribed(
             await channel.wait_until_closed()
             await unsubscribed.wait()
         assert notifier.topics_of(channel.id) == frozenset()
+
+
+async def test_pending_size_counts_topics_and_messages() -> None:
+    notifier = WebSocketRpcEventNotifier(DeliveryLimits(max_pending_bytes=100_000))
+    small = await join(notifier, reading=False)
+    long = await join(notifier, reading=False, topics="x" * 60_000)
+    for _ in range(2):
+        await notifier.notify("x" * 60_000)
+    await drain()
+    assert [code for code, _ in long.closed_with] == [1013]
+    for _ in range(100):
+        await notifier.notify("orders")
+    await drain()
+    assert [code for code, _ in small.closed_with] == [1013]

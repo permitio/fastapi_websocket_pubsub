@@ -33,7 +33,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
 - A client that falls too far behind is closed with status 1013 and unsubscribed. It should
   connect again and catch up. Pass `WebSocketRpcEventNotifier(DeliveryLimits(...))` to change
   the limits: `reply_timeout` (60 seconds without any acknowledgement while events are
-  pending), `max_pending_bytes` (64 MiB) and `max_pending` (no limit). None disables a limit.
+  pending), `max_pending_bytes` (64 MiB, where each event counts as its JSON data, its topic
+  and 1 KiB) and `max_pending` (no limit). None disables a limit.
 - A notifier subclass can use `restrict`, `topics_of` and `forget`, and override `deliver` to
   observe or change each delivery. `callback_subscribers` is gone; override `deliver` instead.
 
