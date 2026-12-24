@@ -7,6 +7,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import pytest
+from fastapi import WebSocket
 from fastapi_websocket_rpc import (
     ConnectionManager,
     RpcMethodsBase,
@@ -547,6 +548,38 @@ async def test_on_connect_can_refuse_a_peer(app: "FastAPI", uri: str) -> None:
     PubSubEndpoint(on_connect=[on_connect]).register_route(app)
     async with open_peer(uri) as peer:
         assert await peer.closed() == (1013, "no more peers")
+
+
+async def test_unsubscribe_ends_the_subscriptions_of_the_server() -> None:
+    endpoint = PubSubEndpoint()
+    received: list[str] = []
+
+    async def receive(subscription: "Subscription", _data: object) -> None:
+        received.append(subscription.topic)
+
+    await endpoint.subscribe(["orders", "books"], receive)
+    await endpoint.unsubscribe("orders")
+    await endpoint.publish(["orders", "books"])
+    assert received == ["books"]
+
+
+async def test_the_client_id_of_a_route_is_in_the_context_of_the_channel(
+    app: "FastAPI", uri: str
+) -> None:
+    contexts: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+
+    async def on_connect(channel: "RpcChannel") -> None:
+        await contexts.put(dict(channel.context))
+
+    endpoint = PubSubEndpoint(on_connect=[on_connect])
+
+    @app.websocket("/pubsub")
+    async def route(websocket: WebSocket) -> None:
+        await endpoint.main_loop(websocket, client_id="shop", region="eu")
+
+    async with open_peer(uri):
+        context = await contexts.get()
+    assert (context["client_id"], context["region"]) == ("shop", "eu")
 
 
 async def test_a_connection_manager_of_the_application_serves_the_endpoint(
