@@ -3,6 +3,7 @@ import itertools
 import random
 import re
 import secrets
+import socket
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -11,6 +12,7 @@ import aiokafka.errors
 import asyncpg
 import pytest
 import redis.exceptions
+import uvicorn
 from broadcaster import Broadcast, Event
 from fastapi import WebSocket
 from typing_extensions import override
@@ -1409,6 +1411,26 @@ async def test_a_cancelled_endpoint_ends_as_cancelled_while_its_connection_close
         release.set()
         await asyncio.wait(serving)
     assert serving[0].cancelled()
+
+
+@pytest.mark.parametrize("ignore", [True, False])
+async def test_clients_get_a_close_frame_when_the_server_shuts_down(
+    app: "FastAPI", *, ignore: bool
+) -> None:
+    bridge = make_bridge(Backbone(), notifier=WebSocketRpcEventNotifier())
+    PubSubEndpoint(broadcaster=bridge, ignore_broadcaster_disconnected=ignore).register_route(app)
+    config = uvicorn.Config(app, ws="websockets-sansio", lifespan="off", log_config=None)
+    server = uvicorn.Server(config)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        await until(lambda: server.started)
+        async with open_peer(f"ws://127.0.0.1:{listener.getsockname()[1]}/pubsub") as peer:
+            assert await peer.call("ping") == "pong"
+            server.should_exit = True
+            assert (await peer.closed())[0] == 1012
+        await serving
+    assert bridge.get_reader_task() is None
 
 
 async def test_a_publish_only_endpoint_does_not_depend_on_the_reader_of_another(
