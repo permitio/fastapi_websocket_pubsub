@@ -6,9 +6,9 @@ name: Tests
 on:
   workflow_dispatch:
   push:
-    branches: [ master ]
+    branches: [ "1.0.x" ]
   pull_request:
-    branches: [ master ]
+    branches: [ "1.0.x" ]
 
 jobs:
   build:

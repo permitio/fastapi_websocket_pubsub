@@ -13,7 +13,7 @@ with open("README.md", "r", encoding="utf-8") as fh:
 
 setup(
     name="fastapi_websocket_pubsub",
-    version="0.3.9",
+    version="1.0.2",
     author="Or Weis",
     author_email="or@permit.io",
     description="A fast and durable PubSub channel over Websockets (using fastapi-websockets-rpc).",
@@ -31,9 +31,9 @@ setup(
     python_requires=">=3.9",
     install_requires=get_requirements(),
     extras_require = {
-        "redis": ["permit-broadcaster[redis]>=0.2.5,<1"],
-        "postgres": ["permit-broadcaster[postgres]>=0.2.5,<1"],
-        "kafka": ["permit-broadcaster[kafka]>=0.2.5,<1"],
-        "all": ["permit-broadcaster[redis,postgres,kafka]>=0.2.5,<1"],
+        "redis": ["permit-broadcaster[redis]>=0.2.5,<0.3"],
+        "postgres": ["permit-broadcaster[postgres]>=0.2.5,<0.3"],
+        "kafka": ["permit-broadcaster[kafka]>=0.2.5,<0.3"],
+        "all": ["permit-broadcaster[redis,postgres,kafka]>=0.2.5,<0.3"],
     }
 )
