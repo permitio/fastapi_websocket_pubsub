@@ -5,10 +5,14 @@ from typing import TYPE_CHECKING, assert_type
 from typing_extensions import override
 
 from fastapi_websocket_pubsub import (
-    EventNotifier,
     PubSubClient,
     PubSubEndpoint,
     Subscription,
+)
+from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
+    DeliveryLimits,
+    PendingDeliveries,
+    WebSocketRpcEventNotifier,
 )
 
 if TYPE_CHECKING:
@@ -16,11 +20,11 @@ if TYPE_CHECKING:
     from fastapi_websocket_rpc import RpcChannel
 
 
-class CountingNotifier(EventNotifier):
+class CountingNotifier(WebSocketRpcEventNotifier):
     """Extend the notifier through its public methods only."""
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(DeliveryLimits(reply_timeout=30, max_pending=None))
         self.delivered = 0
 
     @override
@@ -31,6 +35,7 @@ class CountingNotifier(EventNotifier):
     async def leave(self, subscriber_id: str, channel: "RpcChannel") -> None:
         """Check, inspect and remove one peer."""
         assert_type(self.topics_of(subscriber_id), frozenset[str])
+        assert_type(self.pending(channel), PendingDeliveries)
         await self.restrict(["orders"], channel)
         await self.forget(subscriber_id, channel)
 

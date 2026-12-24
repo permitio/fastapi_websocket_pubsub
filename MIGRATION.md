@@ -50,6 +50,15 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - `EventNotifier.unsubscribe` skips topics the subscriber does not hold and leaves the caller's
   list unchanged. With no topics given, unsubscribe hooks get the topics that this subscriber
   held, where 1.0.1 passed every topic of the notifier.
+- `WebSocketRpcEventNotifier`, the default of an endpoint, hands an event to each client
+  connection and does not wait for the client. `publish` returns once callbacks of server code
+  ended, so it no longer tells that a client got the event. Each client gets events in publish
+  order, with the data as it was at the time of the publish. With a plain `EventNotifier`,
+  `publish` waits for the clients.
+- A client that falls too far behind is closed with status 1013 and unsubscribed. It should
+  connect again and catch up. Pass `WebSocketRpcEventNotifier(DeliveryLimits(...))` to change
+  the limits: `reply_timeout` (60 seconds without any acknowledgement while events are
+  pending), `max_pending_bytes` (64 MiB) and `max_pending` (no limit). None disables a limit.
 - A notifier subclass can use `restrict`, `topics_of` and `forget`, and override `deliver` to
   observe or change each delivery. `callback_subscribers` is gone; override `deliver` instead.
 

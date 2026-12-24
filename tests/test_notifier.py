@@ -9,6 +9,8 @@ from fastapi_websocket_rpc import (
     RpcUtilityMethods,
     WebsocketRPCEndpoint,
 )
+from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
+from fastapi_websocket_rpc.websocket_rpc_endpoint import WebSocketSimplifier
 from typing_extensions import override
 
 from fastapi_websocket_pubsub import ALL_TOPICS, EventNotifier, PubSubEndpoint, Subscription
@@ -99,7 +101,8 @@ async def ignore(_subscription: Subscription, _data: object) -> None:
 
 def rpc_channel() -> RpcChannel:
     """Make a channel to identify a peer; nothing in these tests sends on it."""
-    return RpcChannel(RpcMethodsBase(), cast("Any", None))
+    transport = WebSocketSimplifier(cast("Any", None))
+    return RpcChannel(RpcMethodsBase(), JsonSerializingWebSocket(transport))
 
 
 async def test_topic_named_twice_is_delivered_once() -> None:
