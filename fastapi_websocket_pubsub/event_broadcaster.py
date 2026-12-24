@@ -1,7 +1,7 @@
 import asyncio
 import random
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Self
 
 from broadcaster import Broadcast
@@ -137,7 +137,7 @@ class EventBroadcaster:
         self._subscription_task: asyncio.Task[None] | None = None
         self.listening_broadcast_channel: Broadcast | None = None
         self._connected = False
-        # When the subscription was lost, until it is back.
+        # When the subscription was lost or could not be made at first, until there is one.
         self._lost_at: float | None = None
         self._gap_count = 0
         # A lost subscription whose on_reconnect hooks have not started yet.
@@ -189,16 +189,16 @@ class EventBroadcaster:
 
     @property
     def in_gap(self) -> bool:
-        """Whether the reader lost an established subscription and is trying to get it back.
+        """Whether the reader lost its subscription, or got none at first, and is still trying.
 
-        False without a reader, before the first connection, and after the reader gave up.
+        False without a reader, during its first attempt, and after the reader gave up.
         `on_reconnect` follows such a gap, unless the reader stops or gives up first.
         """
         return self._reader_is_running() and self._lost_at is not None
 
     @property
     def gap_count(self) -> int:
-        """How often an established subscription was lost, to tell one gap from the next."""
+        """How many gaps there were, to tell one from the next."""
         return self._gap_count
 
     @property
@@ -211,10 +211,13 @@ class EventBroadcaster:
         return not self._listen_count or self._reader_is_running()
 
     def on_disconnect(self, callback: HookCallback) -> Callable[[], None]:
-        """Run a callback when an established subscription to the backbone is lost.
+        """Run a callback when the subscription to the backbone is lost.
+
+        It also runs when the first attempt to subscribe failed or outlasted
+        `operation_timeout`, because clients are served from then on.
 
         A connection lost again before the `on_reconnect` hooks started belongs to the same outage
-        and does not run it again, so the two come in pairs. `gap_count` counts every loss. Hooks
+        and does not run it again, so the two come in pairs. `gap_count` counts both. Hooks
         run in the background, one after the other, and the `on_reconnect` or `on_give_up` hooks
         of the outage wait until they ended.
 
@@ -230,8 +233,9 @@ class EventBroadcaster:
         backbone settled. A connection lost while the callbacks run is a new outage.
 
         Messages from other servers were missed during the outage, so this is the place to bring
-        subscribers up to date. It does not run for the first connection. The reader keeps reading
-        meanwhile, and keeps running even if the callback disconnects every client.
+        subscribers up to date. It does not run for a first connection that succeeds at once. The
+        reader keeps reading meanwhile, and keeps running even if the callback disconnects every
+        client.
 
         Returns:
             A function that removes the callback.
@@ -443,9 +447,12 @@ class EventBroadcaster:
         attempted = asyncio.Event()
         reader = self._subscription_task = self._spawn(self._run_reader(attempted))
         # Connecting, subscribing and closing after a failure may take that long each.
-        with suppress(TimeoutError):
+        try:
             async with asyncio.timeout(self._operation_timeout):
                 await attempted.wait()
+        except TimeoutError:
+            if self._subscription_task is reader:
+                self._note_never_subscribed()
         return reader
 
     def _stop_idle_reader(self) -> asyncio.Task[None] | None:
@@ -491,6 +498,7 @@ class EventBroadcaster:
         try:
             while True:
                 failures = 0 if await self._read_session(attempted) else failures + 1
+                self._note_never_subscribed()
                 attempted.set()
                 if self._max_retries and failures >= self._max_retries:
                     get_logger("EventBroadcaster").error(
@@ -595,8 +603,19 @@ class EventBroadcaster:
         if (self._resync_due or self._outbox.is_holding) and self._recovery is None:
             self._recovery = self._spawn(self._recover())
 
+    def _note_never_subscribed(self) -> None:
+        """Start an outage if the reader is not subscribed and none was noted.
+
+        Listeners are served from now on, and miss the events of other servers.
+        """
+        if self._lost_at is None:
+            self._start_gap()
+
     def _note_lost(self, cause: str) -> None:
         get_logger("EventBroadcaster").warning(f"Broadcast connection lost {cause}. Reconnecting")
+        self._start_gap()
+
+    def _start_gap(self) -> None:
         self._lost_at = asyncio.get_running_loop().time()
         self._gap_count += 1
         self._outbox.hold()

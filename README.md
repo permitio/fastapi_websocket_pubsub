@@ -183,7 +183,8 @@ When the broker goes away, clients stay connected and local events still reach t
 reconnects with a backoff of up to 30 seconds. It holds the events it could not share, up to
 10,000 messages and 64 MiB, and sends them in order two seconds after the reconnect. New events
 wait with them, because other servers may be reconnecting too. Events from other servers may
-still be missed, so bring subscribers up to date in `on_reconnect`.
+still be missed, so bring subscribers up to date in `on_reconnect`. A broker that cannot be
+reached when the first client arrives counts as an outage too.
 
 ```python
 async def resync():
@@ -197,7 +198,7 @@ remove = bridge.on_reconnect(resync)
 | Name | Use |
 | --- | --- |
 | `on_disconnect`, `on_reconnect`, `on_give_up` | Register an async callback. Each returns a function that removes it. |
-| `is_connected`, `in_gap`, `gap_count` | Whether the bridge is subscribed, lost its subscription, and how often it did. |
+| `is_connected`, `in_gap`, `gap_count` | Whether the bridge is subscribed, is in an outage, and how many outages it had. |
 | `is_healthy` | False when clients depend on a reader that gave up. Use it in a health check. |
 | `max_retries`, `backoff_min`, `backoff_max` | Limit the attempts and the waits. The default retries forever. |
 | `operation_timeout`, `settle_seconds` | Limit each broker call, and set the wait before the held events are sent. |

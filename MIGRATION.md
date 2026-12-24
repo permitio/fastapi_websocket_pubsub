@@ -195,7 +195,8 @@ connected.
   with status 1013 if `ignore_broadcaster_disconnected` is False.
 - **Events of other servers are missed during an outage.** Register `on_reconnect` to bring
   subscribers up to date. `on_disconnect` and `on_give_up` report the other changes. The callbacks
-  of `on_disconnect` must return: the ones of `on_reconnect` and `on_give_up` wait for them.
+  of `on_disconnect` must return: the ones of `on_reconnect` and `on_give_up` wait for them. A
+  broker that cannot be reached when the first client arrives counts as an outage too.
 - **Events of this server are held** during an outage, up to 10,000 messages and 64 MiB. Before,
   they were lost. The bridge sends them in order `settle_seconds` after the reconnect, 2 by
   default. New events wait until then too, so other servers get them late instead of missing them.

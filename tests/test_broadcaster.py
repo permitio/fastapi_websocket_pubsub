@@ -505,6 +505,60 @@ async def test_connection_lost_while_settling_is_the_same_outage(backbone: Backb
         assert hooks.calls == ["lost", "back", "done"]
 
 
+async def test_first_connection_after_failed_attempts_ends_an_outage(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+    hooks = Hooks(bridge)
+    backbone.cut()
+    async with bridge:
+        # A client is served from here on, and misses the events of other servers.
+        await until(lambda: hooks.calls == ["lost"])
+        await publish(bridge, 1, 2)
+        await until(lambda: backbone.attempts >= 4)
+        assert hooks.calls == ["lost"]
+        backbone.restore()
+        await until(lambda: "done" in hooks.calls)
+        assert hooks.calls == ["lost", "back", "done"]
+        assert backbone.sent_data() == [1, 2]
+        assert bridge.gap_count == 1
+
+
+async def test_first_connection_that_outlasts_the_first_listener_ends_an_outage(
+    backbone: Backbone,
+) -> None:
+    release = asyncio.Event()
+
+    class Slow(FakeConnection):
+        @override
+        async def connect(self) -> None:
+            await asyncio.sleep(0.15)
+            await super().connect()
+
+        @override
+        @asynccontextmanager
+        async def subscribe(self, channel: str) -> "AsyncGenerator[AsyncIterator[Event]]":
+            await release.wait()
+            async with super().subscribe(channel) as events:
+                yield events
+
+    # Connecting and subscribing may take this long each, and the listener waits this long once.
+    bridge = make_bridge(backbone, Slow, operation_timeout=0.2)
+    hooks = Hooks(bridge)
+    async with bridge:
+        assert bridge.in_gap
+        release.set()
+        await until(lambda: hooks.calls == ["lost", "back", "done"])
+    assert backbone.attempts == 1
+
+
+async def test_first_connection_that_succeeds_at_once_runs_no_hooks(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+    hooks = Hooks(bridge)
+    async with bridge, bridge:
+        await asyncio.sleep(0.02)
+        assert bridge.gap_count == 0
+    assert hooks.calls == []
+
+
 async def test_reconnect_hooks_wait_for_a_slow_disconnect_hook(backbone: Backbone) -> None:
     bridge = make_bridge(backbone)
     frozen: list[bool] = []
@@ -778,18 +832,6 @@ async def test_broadcasts_wait_for_a_reader_started_again_after_giving_up(
             assert backbone.sent_data() == [1]
             await until(lambda: "back" in hooks.calls)
             assert backbone.sent_data() == [1, 2]
-
-
-async def test_broadcasts_held_before_the_first_connection_are_sent(backbone: Backbone) -> None:
-    backbone.cut()
-    bridge = make_bridge(backbone)
-    hooks = Hooks(bridge)
-    async with bridge:
-        await publish(bridge, 1, 2)
-        backbone.restore()
-        await until(lambda: backbone.sent_data() == [1, 2])
-        await asyncio.sleep(0.02)
-        assert hooks.calls == []
 
 
 async def test_publish_only_bridge_retries_on_its_own(
@@ -1097,17 +1139,17 @@ async def test_state_follows_the_subscription(backbone: Backbone) -> None:
     assert state() == (False, False, 0, True)
     backbone.cut()
     async with bridge:
-        assert state() == (False, False, 0, True)
-        backbone.restore()
-        await until(lambda: state() == (True, False, 0, True))
-        backbone.cut()
-        await until(lambda: state() == (False, True, 1, True))
+        assert state() == (False, True, 1, True)
         backbone.restore()
         await until(lambda: state() == (True, False, 1, True))
         backbone.cut()
+        await until(lambda: state() == (False, True, 2, True))
+        backbone.restore()
+        await until(lambda: state() == (True, False, 2, True))
+        backbone.cut()
         await bridge.wait_until_done()
-        assert state() == (False, False, 2, False)
-    assert state() == (False, False, 2, True)
+        assert state() == (False, False, 3, False)
+    assert state() == (False, False, 3, True)
 
 
 async def test_bridge_is_not_connected_after_its_reader_was_cancelled(backbone: Backbone) -> None:
@@ -1130,6 +1172,7 @@ async def test_stopped_reader_is_not_in_a_gap(backbone: Backbone) -> None:
         backbone.cut()
         await until(lambda: bridge.in_gap)
     assert not bridge.in_gap
+    backbone.restore()
     async with bridge:
         assert not bridge.in_gap
 
@@ -1321,7 +1364,8 @@ async def test_listener_cancelled_while_it_leaves_is_counted_out(backbone: Backb
     await second
     assert bridge.is_connected
     await bridge.close()
-    assert bridge.get_reader_task() is None
+    # The recovery from the failed first attempt may still run, and keeps the reader.
+    await until(lambda: bridge.get_reader_task() is None)
 
 
 async def test_failed_subscribe_hook_leaves_nothing_shared(backbone: Backbone) -> None:
