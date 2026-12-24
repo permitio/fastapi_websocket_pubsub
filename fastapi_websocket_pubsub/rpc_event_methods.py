@@ -40,7 +40,17 @@ def parse_topics(topics: object) -> "TopicList":
 
 
 class RpcEventServerMethods(RpcMethodsBase):
-    """Expose event operations on the RPC channel bound to one connected client."""
+    """Expose event operations on the RPC channel bound to one connected client.
+
+    A refused call raises RpcRefusedError, which closes the connection and gives the peer the
+    reason. Subclasses may refuse calls the same way. A public method of a subclass is callable
+    by peers.
+
+    Args:
+        event_notifier: Notifier holding the subscriptions of every peer.
+        rpc_channel_get_remote_id: Identify each peer by the channel ID it reports. The RPC
+            endpoint must request that ID too.
+    """
 
     def __init__(
         self, event_notifier: "EventNotifier", *, rpc_channel_get_remote_id: bool = False
@@ -48,35 +58,45 @@ class RpcEventServerMethods(RpcMethodsBase):
         super().__init__()
         self.event_notifier = event_notifier
         self.use_remote_id = rpc_channel_get_remote_id
-        self._publications: set[asyncio.Task[bool]] = set()
+        self._remote_id: str | None = None
+        # The copy of these methods for each connection shares this set, so a publication
+        # outlives the connection of its publisher.
+        self._publications: set[asyncio.Task[None]] = set()
 
-    async def _subscriber_id(self) -> str:
-        if self.use_remote_id:
-            remote_id = await self.channel.get_other_channel_id()
-            if remote_id:
-                return str(remote_id)
-        return str(self.channel.id)
+    @property
+    def subscriber_id(self) -> str:
+        """The ID holding this peer's subscriptions, its own channel's until a remote ID came."""
+        return self._remote_id or str(self.channel.id)
+
+    async def _resolve_subscriber_id(self) -> str:
+        if self.use_remote_id and self._remote_id is None:
+            self._remote_id = await self.channel.get_other_channel_id()
+        return self.subscriber_id
 
     async def subscribe(self, topics: "TopicList | Topic | None" = None) -> bool:
-        """Check permissions and forward notifications to the subscribing peer."""
+        """Check permissions and forward notifications to the subscribing peer.
+
+        Raises:
+            RpcRefusedError: The topics are malformed or a channel restriction refused them.
+        """
 
         async def callback(subscription: "Subscription", data: object) -> None:
             payload = subscription.model_dump(exclude={"callback"})
             await self.channel.call("notify", {"subscription": payload, "data": data})
 
         names = parse_topics(topics)
-        try:
-            await self.event_notifier.subscribe(
-                await self._subscriber_id(), names, callback, self.channel
-            )
-        except Exception as exc:  # noqa: BLE001 - application permission checks may raise.
-            logger.warning("Subscription rejected (%s)", type(exc).__name__)
-            return False
+        subscriber_id = await self._resolve_subscriber_id()
+        await self.event_notifier.subscribe(subscriber_id, names, callback, self.channel)
         return True
 
     async def unsubscribe(self, topics: "TopicList | Topic | None" = None) -> bool:
-        """Unsubscribe only the calling channel, including when it uses a remote ID."""
-        await self.event_notifier.unsubscribe(await self._subscriber_id(), parse_topics(topics))
+        """Unsubscribe only the calling channel, including when it uses a remote ID.
+
+        Raises:
+            RpcRefusedError: The topics are malformed.
+        """
+        names = parse_topics(topics)
+        await self.event_notifier.unsubscribe(await self._resolve_subscriber_id(), names)
         return True
 
     async def publish(
@@ -87,20 +107,35 @@ class RpcEventServerMethods(RpcMethodsBase):
         sync: bool = True,
         notifier_id: str | None = None,
     ) -> bool:
-        """Publish now or schedule delivery without blocking the client's RPC reader."""
+        """Check permissions, then publish to the other subscribers.
+
+        Args:
+            topics: Topics to publish on.
+            data: Event data, passed to every subscriber.
+            sync: Reply once the event is handed to the delivery of each subscribed peer and
+                the callbacks of this server have run. No reply means that a peer received the
+                event. When False, reply after the checks and publish in the background. That
+                publication finishes even if this peer disconnects.
+            notifier_id: Sender to exclude from delivery instead of this peer.
+
+        Raises:
+            RpcRefusedError: The topics are malformed or a channel restriction refused them.
+        """
         names = parse_topics(topics)
-        if not sync:
-            task = asyncio.create_task(self.publish(names, data, notifier_id=notifier_id))
-            self._publications.add(task)
-            task.add_done_callback(self._publications.discard)
-            return True
-        try:
-            sender = notifier_id if notifier_id is not None else await self._subscriber_id()
+        sender = notifier_id if notifier_id is not None else await self._resolve_subscriber_id()
+        if sync:
             await self.event_notifier.notify(names, data, sender, self.channel)
-        except Exception as exc:  # noqa: BLE001 - application permission checks may raise.
-            logger.warning("Publication rejected (%s)", type(exc).__name__)
-            return False
+            return True
+        await self.event_notifier.restrict(names, self.channel)
+        task = asyncio.create_task(self.event_notifier.notify(names, data, sender))
+        self._publications.add(task)
+        task.add_done_callback(self._publication_done)
         return True
+
+    def _publication_done(self, task: "asyncio.Task[None]") -> None:
+        self._publications.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.warning("Background publication failed (%s)", type(error).__name__)
 
     async def ping(self) -> str:
         """Confirm this client can reach the event service."""

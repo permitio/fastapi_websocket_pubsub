@@ -103,8 +103,8 @@ to receive another event. Use Ctrl+C to stop the server.
 - **Handle disconnects.** The client can reconnect and resubscribe. If a missed event matters,
   fetch the current state on reconnect. The library doesn't keep a replay log.
 - **Protect the routes.** The example accepts local clients and publishers without authentication.
-  Authenticate the WebSocket and HTTP routes, authorize each publish and subscription, and use
-  `wss://` for network connections. Choose topic names that don't expose personal data.
+  Authenticate the WebSocket and HTTP routes, [authorize each publish and subscription][refuse],
+  and use `wss://` for network connections. Choose topic names that don't expose personal data.
 
 | Server backend | Install in the active environment |
 | --- | --- |
@@ -185,6 +185,40 @@ def make_endpoint(socket_class):
 Both peers must agree on the wire format. Use default RPC methods or a subclass of
 `RpcEventServerMethods` on the supplied endpoint.
 
+### Refuse topics
+
+A channel restriction checks the topics of every client subscription and publication before it
+takes effect. Raise `RpcRefusedError` to close the connection and tell the client why. Any other
+exception also refuses the call, with a generic reason.
+
+```python
+from fastapi import FastAPI, WebSocket
+from fastapi_websocket_rpc import RpcRefusedError
+
+from fastapi_websocket_pubsub import PubSubEndpoint
+
+app = FastAPI()
+endpoint = PubSubEndpoint()
+
+
+async def only_permitted(topics, channel):
+    if not set(topics) <= channel.context["permitted"]:
+        raise RpcRefusedError("the token does not allow every topic")
+
+
+endpoint.notifier.add_channel_restriction(only_permitted)
+
+
+@app.websocket("/pubsub")
+async def serve(websocket: WebSocket):
+    # Read the permitted topics from credentials that your application verified.
+    await endpoint.main_loop(websocket, permitted={"orders.shipped"})
+```
+
+A client's `publish` replies when the event is handed to the delivery of every subscribed client
+and the callbacks of this server have run. It doesn't confirm that other clients received the
+event. With `sync=False` the reply comes right after the checks.
+
 ## Test a checkout
 
 Development on `master` requires Python 3.11 or later. In a fresh terminal at the repository root,
@@ -200,6 +234,7 @@ For development, publishing and upgrades, see [Contributing][contributing],
 [the changelog][changes] and [the migration guide][migration].
 Report vulnerabilities [privately][security]. This project uses the [MIT license][license].
 
+[refuse]: #refuse-topics
 [ci]: https://github.com/permitio/fastapi_websocket_pubsub/actions/workflows/tests.yml
 [pypi-badge]: https://img.shields.io/pypi/v/fastapi-websocket-pubsub
 [pypi]: https://pypi.org/project/fastapi-websocket-pubsub/

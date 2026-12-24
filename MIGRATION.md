@@ -79,5 +79,26 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
   `buffer_size=0` to keep it that way. A held broadcast can arrive twice when its connection was
   lost before the broker confirmed it. Local subscribers get every message at once, as before.
 
+## Refused calls and client publications
+
+- A refused `subscribe`, `unsubscribe` or `publish` of a client closes its connection with status
+  1008 and the reason. In 1.0.1 the call returned `False` and the client stayed connected, so an
+  application that reads that `False` must now handle the closed connection. A client waiting for
+  the reply gets `RpcChannelClosedException`.
+- A client of an earlier release connects again right after a refusal and repeats the call. Give
+  it topics it may use, or refuse it in the route before accepting the WebSocket.
+- A channel restriction refuses by raising. `RpcRefusedError(reason, code=1008)` from
+  `fastapi_websocket_rpc` sends its reason to the client, so keep private details out of it. Any
+  other exception refuses with a generic reason and is logged by type.
+- `topics` from a client must be a list of strings, one string or nothing. Repeated topics count
+  once.
+- Restrictions also run before the reply to `publish(sync=False)`, where 1.0.1 replied `True`
+  first. A notifier subclass that checks clients in `notify` must move the check to a channel
+  restriction or to `restrict`, because the background publication carries no channel.
+- `publish(sync=True)` replies once the event is handed to the delivery of every subscribed client
+  and the callbacks of this server have run. It no longer waits for other clients to acknowledge.
+- A `publish(sync=False)` that was accepted finishes even if its client disconnects.
+- An exception from a subscribe or unsubscribe hook closes the connection with status 1011.
+
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
