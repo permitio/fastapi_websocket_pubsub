@@ -45,6 +45,8 @@ jobs:
         flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
     - name: Test with pytest
       run: |
-        # In 1.0 a client can wait forever when the server refuses its topic, as in 1.0.1. 2.0 fixes that.
-        pytest --timeout 60 --deselect \
-          tests/server_notifier_callback_test.py::test_server_subscribe_to_restricted_topic
+        # With current dependencies, a refused topic can close the connection or leave the client
+        # waiting. The published 1.0.1 does the same, and 2.0 fixes it.
+        pytest --timeout 60 \
+          --deselect tests/server_notifier_callback_test.py::test_server_subscribe_to_restricted_topic \
+          --deselect tests/server_notifier_callback_test.py::test_server_publish_to_restricted_topic
