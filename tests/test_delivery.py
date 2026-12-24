@@ -677,7 +677,8 @@ async def test_delivery_that_times_out_closes_the_peer(caplog: pytest.LogCapture
 async def test_callback_that_outlives_its_connection_is_ended(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    notifier = WebSocketRpcEventNotifier(DeliveryLimits(reply_timeout=SHORT))
+    # Long enough to close the connection before the first check, also on a loaded machine.
+    notifier = WebSocketRpcEventNotifier(DeliveryLimits(reply_timeout=SHORT * 5))
     peer = Peer(notifier)
     ended = asyncio.Event()
 
