@@ -147,7 +147,8 @@ class RpcEventServerMethods(RpcMethodsBase):
                 Either way, a publication that passed the checks finishes even if this peer
                 disconnects. While 100 of them run for this peer, its next one waits for one to
                 end, and so do the calls after it.
-            notifier_id: Sender to exclude from delivery instead of this peer.
+            notifier_id: Subscriber that does not get the event, instead of this peer. A peer
+                may name any subscriber whose ID it knows. Override this method to refuse that.
 
         Raises:
             RpcRefusedError: The topics are malformed or past a limit, or a channel restriction

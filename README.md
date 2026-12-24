@@ -257,6 +257,10 @@ A client's `publish` replies when the event is handed to the delivery of every s
 and the callbacks of this server have run. It doesn't confirm that other clients received the
 event. With `sync=False` the reply comes right after the checks.
 
+A client's `publish` may name a `notifier_id`, and the subscriber with that ID doesn't get the
+event. Subscriber IDs are random by default, so another client doesn't know them. If yours are
+not secret, override `publish` in the methods class and refuse the argument.
+
 ### Add your own rules
 
 `PubSubEndpoint` takes the parts that an application may replace. The
