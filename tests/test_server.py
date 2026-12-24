@@ -609,3 +609,58 @@ async def test_unsubscribe_ends_only_the_subscriptions_of_its_connection(
         assert await second.event() == ("books", 1)
         assert await second.call("ping") == "pong"
         assert second.events.empty()
+
+
+async def test_a_publication_finishes_when_its_publisher_leaves_before_the_reply(
+    app: "FastAPI", uri: str
+) -> None:
+    endpoint = PubSubEndpoint()
+    endpoint.register_route(app)
+    entered = asyncio.Event()
+    left = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def on_disconnect(_channel: "RpcChannel") -> None:
+        left.set()
+
+    async def slow(_subscription: "Subscription", _data: object) -> None:
+        entered.set()
+        await left.wait()
+        await asyncio.sleep(0.02)
+        finished.set()
+
+    endpoint.endpoint.register_disconnect_handler([on_disconnect])
+    await endpoint.subscribe("orders", slow)
+    async with asyncio.timeout(5):
+        async with open_peer(uri) as peer:
+            await peer.send("publish", topics=["orders"], data=1)
+            await entered.wait()
+        await finished.wait()
+
+
+async def test_a_publication_that_fails_after_its_publisher_left_is_logged(
+    app: "FastAPI", uri: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    entered = asyncio.Event()
+    left = asyncio.Event()
+
+    class Failing(WebSocketRpcEventNotifier):
+        @override
+        async def notify(self, *_args: object, **_kwargs: object) -> None:
+            entered.set()
+            await left.wait()
+            msg = "internal-detail"
+            raise ValueError(msg)
+
+    async def on_disconnect(_channel: "RpcChannel") -> None:
+        left.set()
+
+    endpoint = PubSubEndpoint(notifier=Failing(), on_disconnect=[on_disconnect])
+    endpoint.register_route(app)
+    async with asyncio.timeout(5):
+        async with open_peer(uri) as peer:
+            await peer.send("publish", topics=["orders"], data=1)
+            await entered.wait()
+        while "failed (ValueError" not in caplog.text:  # noqa: ASYNC110 - a log sets no event.
+            await asyncio.sleep(0.01)
+    assert "internal-detail" not in caplog.text

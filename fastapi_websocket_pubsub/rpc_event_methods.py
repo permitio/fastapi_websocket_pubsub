@@ -130,9 +130,9 @@ class RpcEventServerMethods(RpcMethodsBase):
             data: Event data, passed to every subscriber.
             sync: Reply once the event is handed to the delivery of each subscribed peer and
                 the callbacks of this server have run. No reply means that a peer received the
-                event. When False, reply after the checks and publish in the background. That
-                publication finishes even if this peer disconnects. While 100 of them run
-                for this peer, the reply and its next calls wait for one to end.
+                event. When False, reply after the checks and publish in the background. While
+                100 of those run for this peer, the reply and its next calls wait for one to end.
+                A publication that started finishes even if this peer disconnects.
             notifier_id: Sender to exclude from delivery instead of this peer.
 
         Raises:
@@ -141,18 +141,32 @@ class RpcEventServerMethods(RpcMethodsBase):
         names = parse_topics(topics)
         sender = notifier_id if notifier_id is not None else await self._resolve_subscriber_id()
         if sync:
-            await self.event_notifier.notify(names, data, sender, self.channel)
+            task = self._start_publication(names, data, sender, self.channel)
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                # The peer left, so nobody else gets the error.
+                task.add_done_callback(self._log_failure)
+                raise
+            task.result()
             return True
         await self.event_notifier.restrict(names, self.channel)
         await self._publication_slots.acquire()
-        task = asyncio.create_task(run_callback(self.event_notifier.notify, names, data, sender))
-        self._publications.add(task)
-        task.add_done_callback(self._publication_done)
+        task = self._start_publication(names, data, sender)
+        task.add_done_callback(self._background_publication_done)
         return True
 
-    def _publication_done(self, task: "asyncio.Task[None]") -> None:
-        self._publications.discard(task)
+    def _start_publication(self, *args: object) -> "asyncio.Task[None]":
+        task = asyncio.create_task(run_callback(self.event_notifier.notify, *args))
+        self._publications.add(task)
+        task.add_done_callback(self._publications.discard)
+        return task
+
+    def _background_publication_done(self, task: "asyncio.Task[None]") -> None:
         self._publication_slots.release()
+        self._log_failure(task)
+
+    def _log_failure(self, task: "asyncio.Task[None]") -> None:
         if not task.cancelled() and (error := task.exception()) is not None:
             get_logger("PubSubServer").error(
                 f"Background publication failed {describe_error(error, self.event_notifier.notify)}"
