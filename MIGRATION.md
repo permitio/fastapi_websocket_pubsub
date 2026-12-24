@@ -21,7 +21,7 @@ events of that time. Pass `default_response_timeout` to `PubSubClient` for a sho
 ## 1. Update the requirements
 
 2.0 needs Python 3.11, FastAPI 0.135, Pydantic 2.12 (2.14 on Python 3.15), `websockets` 17.4,
-`fastapi-websocket-rpc` 1.0 and `permit-broadcaster` 0.3, or later versions. The extras for the
+`fastapi-websocket-rpc` 1.0 and `permit-broadcaster` 1.0, or later versions. The extras for the
 broker drivers keep their names. Read [the changes of `fastapi-websocket-rpc`][rpc] too if your
 application imports it or passes its options to `PubSubClient`.
 
