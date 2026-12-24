@@ -1,3 +1,4 @@
+# Peers receive the names of these return types, so this module must not postpone annotations.
 import asyncio
 from typing import TYPE_CHECKING
 
@@ -149,6 +150,7 @@ class RpcEventClientMethods(RpcMethodsBase):
         super().__init__()
         self.client = client
 
-    async def notify(self, subscription: dict[str, str], data: object = None) -> None:
+    # Released servers receive "None" as "str", which an annotation would change.
+    async def notify(self, subscription: dict[str, str], data: object = None):  # noqa: ANN201
         """Dispatch an incoming notification to local callbacks."""
         await self.client.trigger_topic(topic=subscription["topic"], data=data)
