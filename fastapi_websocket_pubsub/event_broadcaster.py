@@ -195,8 +195,8 @@ class EventBroadcaster:
 
         A connection lost again before the `on_reconnect` hooks started belongs to the same outage
         and does not run it again, so the two come in pairs. `gap_count` counts every loss. Hooks
-        run in the background, one after the other, and the `on_reconnect` hooks of the outage
-        wait until they ended.
+        run in the background, one after the other, and the `on_reconnect` or `on_give_up` hooks
+        of the outage wait until they ended.
 
         Returns:
             A function that removes the callback.
@@ -461,6 +461,7 @@ class EventBroadcaster:
     async def _give_up(self) -> None:
         self._giving_up = True
         try:
+            await self._disconnect_hooks_done()
             await self._run_hooks(self._give_up_hooks)
         finally:
             self._giving_up = False
@@ -524,6 +525,10 @@ class EventBroadcaster:
             self._resync_due = True
             self._disconnect_run = self._spawn(self._run_hooks(self._disconnect_hooks))
 
+    async def _disconnect_hooks_done(self) -> None:
+        if self._disconnect_run is not None:
+            await asyncio.wait({self._disconnect_run})
+
     async def _recover(self) -> None:
         """Replay and run the reconnect hooks, once more if another gap came meanwhile."""
         try:
@@ -539,8 +544,7 @@ class EventBroadcaster:
             await asyncio.sleep(self._settled_at - asyncio.get_running_loop().time())
             if self._gap_count == gap:
                 await self._outbox.replay()
-            if self._disconnect_run is not None:
-                await asyncio.wait({self._disconnect_run})
+            await self._disconnect_hooks_done()
             # When the subscription was lost again, its next recovery covers this gap too.
             if self._gap_count == gap and self._resync_due:
                 self._resync_due = False

@@ -988,6 +988,29 @@ async def test_reader_gives_up_after_max_retries(backbone: Backbone, *, flapping
             assert backbone.readers
 
 
+async def test_give_up_hooks_wait_for_a_slow_disconnect_hook(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone, max_retries=1)
+    release = asyncio.Event()
+    frozen: list[bool] = []
+
+    async def freeze() -> None:
+        await release.wait()
+        frozen.append(True)
+
+    async def thaw() -> None:
+        frozen.append(False)
+
+    bridge.on_disconnect(freeze)
+    bridge.on_give_up(thaw)
+    async with bridge:
+        backbone.cut()
+        await until(lambda: bridge.gap_count)
+        await asyncio.sleep(0.02)
+        release.set()
+        await bridge.wait_until_done()
+    assert frozen == [True, False]
+
+
 async def test_give_up_hook_outlives_the_last_client(backbone: Backbone) -> None:
     bridge = make_bridge(backbone, max_retries=1)
     hooks = Hooks(bridge)
