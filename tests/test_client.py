@@ -566,7 +566,7 @@ async def test_a_client_refused_its_topics_is_not_ready(
 
     class Methods(RpcEventServerMethods):
         @override
-        async def subscribe(self, topics: list[str] | None = None) -> bool:
+        async def subscribe(self, topics: list[str] | str | None = None) -> bool:
             if allowed.is_set():
                 return await super().subscribe(topics)
             if refusal == "close":
@@ -600,7 +600,7 @@ async def test_a_topic_added_while_connecting_is_subscribed(app: "FastAPI", uri:
 
     class Methods(RpcEventServerMethods):
         @override
-        async def subscribe(self, topics: list[str] | None = None) -> bool:
+        async def subscribe(self, topics: list[str] | str | None = None) -> bool:
             subscribing.set()
             await proceed.wait()
             return await super().subscribe(topics)
