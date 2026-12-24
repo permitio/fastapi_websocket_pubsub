@@ -309,13 +309,18 @@ class PubSubClient:
 
     async def _subscribe_all(self, channel: RpcChannel) -> None:
         subscribed: set[str] = set()
-        # The application can add topics while the server answers.
-        while topics := [topic for topic in self._callbacks if topic not in subscribed]:
-            answer = await channel.call("subscribe", {"topics": topics})
-            if answer.result is False:
-                msg = "The server refused the subscriptions of the client"
-                raise SubscriptionsRefusedError(msg)
-            subscribed.update(topics)
+        # The application can add and remove topics while the server answers.
+        while subscribed != self._callbacks.keys():
+            if added := [topic for topic in self._callbacks if topic not in subscribed]:
+                answer = await channel.call("subscribe", {"topics": added})
+                if answer.result is False:
+                    msg = "The server refused the subscriptions of the client"
+                    raise SubscriptionsRefusedError(msg)
+                subscribed.update(added)
+            else:
+                removed = list(subscribed - self._callbacks.keys())
+                await channel.call("unsubscribe", {"topics": removed})
+                subscribed.difference_update(removed)
         if channel.isClosed():
             msg = "The connection closed before the client was ready"
             raise RpcChannelClosedException(msg)

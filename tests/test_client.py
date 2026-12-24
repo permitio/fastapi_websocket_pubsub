@@ -653,7 +653,7 @@ async def test_a_client_refused_its_topics_is_not_ready(
         assert client.is_ready()
 
 
-async def test_a_topic_added_while_connecting_is_subscribed(app: "FastAPI", uri: str) -> None:
+async def test_topics_changed_while_connecting_reach_the_server(app: "FastAPI", uri: str) -> None:
     subscribing = asyncio.Event()
     proceed = asyncio.Event()
 
@@ -664,7 +664,12 @@ async def test_a_topic_added_while_connecting_is_subscribed(app: "FastAPI", uri:
             await proceed.wait()
             return await super().subscribe(topics)
 
-    endpoint = PubSubEndpoint(methods_class=Methods)
+    channels: list[RpcChannel] = []
+
+    async def on_server_connect(channel: "RpcChannel") -> None:
+        channels.append(channel)
+
+    endpoint = PubSubEndpoint(methods_class=Methods, on_connect=[on_server_connect])
     endpoint.register_route(app)
     received = asyncio.Event()
 
@@ -672,11 +677,13 @@ async def test_a_topic_added_while_connecting_is_subscribed(app: "FastAPI", uri:
         assert (topic, data) == ("late", 1)
         received.set()
 
-    async with PubSubClient(["books"], ignore, server_uri=uri) as client:
+    async with PubSubClient(["books", "films"], ignore, server_uri=uri) as client:
         await subscribing.wait()
         await client.subscribe("late", receive)
+        await client.unsubscribe("books")
         proceed.set()
         await client.wait_until_ready()
+        assert endpoint.notifier.topics_of(channels[0].id) == {"films", "late"}
         await endpoint.publish(["late"], 1)
         await received.wait()
 
