@@ -75,7 +75,8 @@ class EventBroadcaster:
         broadcast_url: Backend URL, including the driver scheme.
         notifier: Local notifier shared by this endpoint's subscribers.
         channel: Broker channel carrying all application topics.
-        broadcast_type: Alternative broadcast transport implementation.
+        broadcast_type: Subclass of Broadcast, or any callable that takes the URL and returns a
+            new Broadcast. It is called for every connection.
         is_publish_only: Skip the reader when using the default context.
         max_retries: Failed attempts in a row before the reader gives up. 0 retries forever.
         backoff_min: Longest wait after the first failed attempt, in seconds. It doubles with each
@@ -95,7 +96,7 @@ class EventBroadcaster:
         broadcast_url: str,
         notifier: "EventNotifier",
         channel: str = "EventNotifier",
-        broadcast_type: type[Broadcast] | None = None,
+        broadcast_type: Callable[[str], Broadcast] | None = None,
         *,
         is_publish_only: bool = False,
         max_retries: int = 0,

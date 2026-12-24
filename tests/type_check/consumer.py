@@ -3,6 +3,7 @@
 from functools import partial
 from typing import TYPE_CHECKING, assert_type
 
+from broadcaster import Broadcast
 from fastapi_websocket_rpc import WebSocketRpcClient
 from tenacity import stop_after_attempt
 from typing_extensions import override
@@ -155,3 +156,15 @@ async def callbacks_with_a_result(bridge: EventBroadcaster, endpoint: PubSubEndp
     PubSubEndpoint(on_connect=[count], on_disconnect=[count], on_error=[count])
     client = PubSubClient(["orders"], count, on_connect=[count], on_disconnect=[count])
     await client.subscribe("refunds", count)
+
+
+def make_transport(url: str) -> Broadcast:
+    """Create the transport of the bridge."""
+    return Broadcast(url)
+
+
+def bridges(notifier: WebSocketRpcEventNotifier) -> None:
+    """Pass a class, a function and a partial as the transport."""
+    EventBroadcaster("memory://", notifier, broadcast_type=Broadcast)
+    EventBroadcaster("memory://", notifier, broadcast_type=make_transport)
+    EventBroadcaster("memory://", notifier, broadcast_type=partial(make_transport))
