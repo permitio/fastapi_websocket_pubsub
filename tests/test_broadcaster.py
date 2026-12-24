@@ -643,6 +643,141 @@ async def test_reconnect_hook_does_not_wait_for_newer_broadcasts(backbone: Backb
         await until(lambda: number in backbone.sent_data())
 
 
+async def test_broadcasts_after_a_lost_subscription_wait_for_the_other_servers(
+    backbone: Backbone,
+) -> None:
+    # The backbone takes messages all the time, but other servers may have lost it as well.
+    bridge = make_bridge(backbone, settle_seconds=0.5)
+    received = await collect(bridge)
+    hooks = Hooks(bridge)
+    async with bridge:
+        await publish(bridge, 0)
+        assert backbone.sent_data() == [0]
+        backbone.drop_readers()
+        await until(lambda: hooks.calls == ["lost"])
+        await publish(bridge, 1)
+        await until(lambda: bridge.is_connected)
+        await publish(bridge, 2)
+        assert received == [0, 1, 2]
+        assert backbone.sent_data() == [0]
+        await until(lambda: "back" in hooks.calls)
+        assert backbone.sent_data() == [0, 1, 2]
+        await publish(bridge, 3)
+        assert backbone.sent_data() == [0, 1, 2, 3]
+        # Nothing was published in this gap.
+        await reconnect(backbone)
+        await until(lambda: hooks.calls.count("back") == 2)
+        await publish(bridge, 4)
+        assert backbone.sent_data() == [0, 1, 2, 3, 4]
+
+
+async def test_broadcasts_queued_when_the_subscription_is_lost_wait_too(
+    backbone: Backbone,
+) -> None:
+    answer = asyncio.Event()
+
+    class Slow(FakeConnection):
+        @override
+        async def publish(self, channel: str, message: str) -> None:
+            await answer.wait()
+            await super().publish(channel, message)
+
+    bridge = make_bridge(backbone, Slow, settle_seconds=0.5)
+    hooks = Hooks(bridge)
+    async with bridge:
+        publishers = [asyncio.create_task(publish(bridge, number)) for number in range(3)]
+        await asyncio.sleep(0.02)
+        backbone.drop_readers()
+        await until(lambda: hooks.calls == ["lost"])
+        answer.set()
+        await asyncio.gather(*publishers)
+        await publish(bridge, 3)
+        assert backbone.sent_data() == [0]
+        await until(lambda: "back" in hooks.calls)
+        assert backbone.sent_data() == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("limits", [{"buffer_size": 0}, {"buffer_max_bytes": 0}])
+async def test_without_a_buffer_a_lost_subscription_delays_no_broadcast(
+    backbone: Backbone, limits: dict[str, Any]
+) -> None:
+    bridge = make_bridge(backbone, backoff_min=10, backoff_max=10, **limits)
+    hooks = Hooks(bridge)
+    async with bridge:
+        backbone.drop_readers()
+        await until(lambda: hooks.calls == ["lost"])
+        await publish(bridge, 1)
+        assert backbone.sent_data() == [1]
+
+
+async def test_limits_apply_to_broadcasts_after_a_lost_subscription(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture
+) -> None:
+    bridge = make_bridge(backbone, settle_seconds=0.5, buffer_size=2)
+    hooks = Hooks(bridge)
+    async with bridge:
+        backbone.drop_readers()
+        await until(lambda: hooks.calls == ["lost"])
+        await publish(bridge, 1, 2, 3, 4)
+        assert caplog.text.count("do not fit in the buffer") == 1
+        await until(lambda: "back" in hooks.calls)
+        assert backbone.sent_data() == [3, 4]
+
+
+async def test_closing_during_a_gap_sends_the_held_broadcasts(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone, backoff_min=10, backoff_max=10)
+    hooks = Hooks(bridge)
+    async with bridge:
+        backbone.drop_readers()
+        await until(lambda: hooks.calls == ["lost"])
+        await publish(bridge, 1, 2)
+        assert backbone.sent_data() == []
+    assert backbone.sent_data() == [1, 2]
+    async with bridge:
+        await publish(bridge, 3)
+        assert backbone.sent_data() == [1, 2, 3]
+
+
+async def test_closing_waits_a_limited_time_for_the_held_broadcasts(backbone: Backbone) -> None:
+    silent = False
+
+    class Silent(FakeConnection):
+        @override
+        async def publish(self, channel: str, message: str) -> None:
+            if silent:
+                await asyncio.sleep(3600)
+            await super().publish(channel, message)
+
+    bridge = make_bridge(backbone, Silent, backoff_min=10, backoff_max=10, operation_timeout=0.2)
+    hooks = Hooks(bridge)
+    async with bridge:
+        backbone.drop_readers()
+        await until(lambda: hooks.calls == ["lost"])
+        await publish(bridge, 1)
+        silent = True
+        started = asyncio.get_running_loop().time()
+    assert asyncio.get_running_loop().time() - started < 2
+
+
+async def test_broadcasts_wait_for_a_reader_started_again_after_giving_up(
+    backbone: Backbone,
+) -> None:
+    bridge = make_bridge(backbone, max_retries=1, settle_seconds=0.5)
+    hooks = Hooks(bridge)
+    async with bridge:
+        backbone.cut()
+        await bridge.wait_until_done()
+        await publish(bridge, 1)
+        backbone.restore()
+        # Without a reader there is no recovery to wait for.
+        await until(lambda: backbone.sent_data() == [1])
+        async with bridge:
+            await publish(bridge, 2)
+            assert backbone.sent_data() == [1]
+            await until(lambda: "back" in hooks.calls)
+            assert backbone.sent_data() == [1, 2]
+
+
 async def test_broadcasts_held_before_the_first_connection_are_sent(backbone: Backbone) -> None:
     backbone.cut()
     bridge = make_bridge(backbone)

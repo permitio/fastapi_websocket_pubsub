@@ -176,8 +176,9 @@ with `await bridge.close()` in a `finally` block.
 
 When the broker goes away, clients stay connected and local events still reach them. The bridge
 reconnects with a backoff of up to 30 seconds. It holds the events it could not share, up to
-10,000 messages and 64 MiB, and sends them in order two seconds after the reconnect. Events from
-other servers may still be missed, so bring subscribers up to date in `on_reconnect`.
+10,000 messages and 64 MiB, and sends them in order two seconds after the reconnect. New events
+wait with them, because other servers may be reconnecting too. Events from other servers may
+still be missed, so bring subscribers up to date in `on_reconnect`.
 
 ```python
 async def resync():

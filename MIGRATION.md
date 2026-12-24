@@ -60,6 +60,12 @@ broadcaster, `permit-broadcaster` 0.3. Read
   `buffer_max_bytes` bytes, and sent in order after the outage. Before, they were lost. Set
   `buffer_size=0` to keep it that way. A held broadcast can arrive twice when its connection was
   lost before the broker confirmed it. Local subscribers get every message at once, as before.
+- After a lost subscription, new broadcasts are held too, until `settle_seconds` after the
+  reconnect, so other servers get them about two seconds late instead of missing them.
+- `buffer_size` and `buffer_max_bytes` also drop the oldest broadcasts, with one warning, when a
+  slow broker keeps them waiting for longer than `operation_timeout`.
+- `on_give_up` and `on_reconnect` wait for the `on_disconnect` callbacks of the same outage, so an
+  `on_disconnect` callback that never returns blocks them.
 
 ## Refused calls and client publications
 

@@ -65,8 +65,10 @@ class EventBroadcaster:
 
     The reader survives an outage of the backbone, the service behind `broadcast_url`: it
     reconnects with exponential backoff while local subscribers and clients stay connected.
-    Broadcasts that could not be sent are held and sent in order once the backbone is back. One
-    whose connection was lost before the backbone confirmed it may arrive twice.
+    Broadcasts that could not be sent are held and sent in order once the backbone is back. So are
+    new ones from the loss of a subscription until `settle_seconds` after the reconnect, because
+    other servers may have lost theirs too. One whose connection was lost before the backbone
+    confirmed it may arrive twice.
 
     Use one bridge for a notifier and a channel, also for several endpoints. Two of them would
     take each other's events for local ones and send them again without end.
@@ -283,7 +285,7 @@ class EventBroadcaster:
         """Send one local notification to the other servers. Override to filter or observe.
 
         Return once it is sent, or held for a replay. Sending never waits longer than
-        `operation_timeout`, and not at all while the reader is reconnecting.
+        `operation_timeout`, and not at all while the reader is reconnecting or settling.
         """
         await self._outbox.send(
             notification.topics,
@@ -351,7 +353,8 @@ class EventBroadcaster:
 
         The last listener stops the reader. It then waits for the callbacks of this server that
         still handle events of other servers, and cancels them after `operation_timeout`. Do not
-        call it from such a callback, which would wait for itself.
+        call it from such a callback, which would wait for itself. If nobody shares any more, it
+        then tries to send the broadcasts that are held, for at most `operation_timeout`.
         """
         try:
             if share:
@@ -359,6 +362,8 @@ class EventBroadcaster:
         finally:
             if listen:
                 await self._release_reader()
+                if not self._listen_count and not self._share_count:
+                    await self._outbox.flush()
 
     async def _acquire_reader(self) -> None:
         async with self._listen_lock:
@@ -432,6 +437,9 @@ class EventBroadcaster:
             return self._subscription_task
         # A URL that a custom type can never use fails here instead of being retried.
         self._broadcast_type(self._broadcast_url)
+        if self._resync_due:
+            # The reader before this one gave up in a gap, which this one may end.
+            self._outbox.hold()
         attempted = asyncio.Event()
         reader = self._subscription_task = self._spawn(self._run_reader(attempted))
         # Connecting, subscribing and closing after a failure may take that long each.
@@ -588,6 +596,7 @@ class EventBroadcaster:
         get_logger("EventBroadcaster").warning(f"Broadcast connection lost {cause}. Reconnecting")
         self._lost_at = asyncio.get_running_loop().time()
         self._gap_count += 1
+        self._outbox.hold()
         if not self._resync_due:
             self._resync_due = True
             self._disconnect_run = self._spawn(self._run_hooks(self._disconnect_hooks))

@@ -69,9 +69,10 @@ MAX_TOPICS_LOGGED = 200
 class BroadcastOutbox:
     """A FIFO of outgoing broadcasts, sent by one task.
 
-    After a transport failure the outbox holds what it could not send, within its limits, and
-    newer broadcasts queue behind. The owner calls `replay`, and a timer retries as well. The
-    limits also apply to broadcasts that a slow broker keeps waiting for longer than the timeout.
+    After a transport failure, or when its owner calls `hold`, the outbox holds what it could not
+    send, within its limits, and newer broadcasts queue behind. The owner calls `replay`, and a
+    timer retries as well. The limits also apply to broadcasts that a slow broker keeps waiting
+    for longer than the timeout.
 
     Args:
         channel: Broker channel to publish on.
@@ -106,6 +107,8 @@ class BroadcastOutbox:
         # The last one queued, until the queue is sent.
         self._newest: _Outgoing | None = None
         self._holding = False
+        # Holding at the owner's request: a running sender stops after its current broadcast.
+        self._paused = False
         self._failures = 0
         self._dropped = 0
         self._sender: asyncio.Task[None] | None = None
@@ -113,8 +116,15 @@ class BroadcastOutbox:
 
     @property
     def is_holding(self) -> bool:
-        """Whether broadcasts wait for a replay after a transport failure."""
+        """Whether broadcasts wait for a replay."""
         return self._holding
+
+    def hold(self) -> None:
+        """Hold every broadcast from now on until a replay. Without a buffer this does nothing."""
+        if self._max_entries > 0 and self._max_bytes > 0:
+            self._holding = self._paused = True
+            self._hold_queue()
+            self._schedule_replay()
 
     async def send(self, topics: "TopicList", payload: str, *, wait: bool) -> None:
         """Send a broadcast after the ones before it, or hold it behind those that are held.
@@ -142,7 +152,9 @@ class BroadcastOutbox:
 
         What is queued behind it meanwhile is sent after it, in the background.
         """
-        if self._newest is None:
+        self._paused = False
+        if self._newest is None or self._newest.done.is_set():
+            self._end_episode()
             return
         done = asyncio.create_task(self._newest.done.wait())
         try:
@@ -156,6 +168,13 @@ class BroadcastOutbox:
         finally:
             done.cancel()
 
+    async def flush(self) -> None:
+        """Try to send what is held before the owner closes, for no longer than the timeout."""
+        if self._holding:
+            with suppress(TimeoutError):
+                async with asyncio.timeout(self._timeout):
+                    await self.replay()
+
     def _start_sender(self) -> asyncio.Task[None]:
         # A task of its own: a publisher that is cancelled must not stop the others' broadcasts.
         if self._sender is None or self._sender.done():
@@ -164,7 +183,7 @@ class BroadcastOutbox:
 
     async def _send_queue(self) -> None:
         # Closing a connection takes time, in which more may be queued.
-        while self._queue:
+        while self._queue and not self._paused:
             try:
                 async with self._connect() as connection:
                     await self._drain(connection)
@@ -174,10 +193,11 @@ class BroadcastOutbox:
                 # Not sooner, because a replay needs this task to be over.
                 self._schedule_replay()
                 return
+        self._end_episode()
 
     async def _drain(self, connection: "Broadcast") -> None:
         sent = 0
-        while self._queue:
+        while self._queue and not self._paused:
             outgoing = self._pop_oldest()
             try:
                 async with asyncio.timeout(self._timeout):
@@ -196,6 +216,8 @@ class BroadcastOutbox:
                     f"({type(exc).__name__}). Dropped"
                 )
             outgoing.finish()
+        if self._paused:
+            return
         # No await since the queue was seen empty, so nothing was held behind it meanwhile.
         if self._holding or self._dropped:
             get_logger("EventBroadcaster").info(
@@ -203,12 +225,16 @@ class BroadcastOutbox:
             )
         self._end_episode()
 
-    def _hold_all(self, error: Exception) -> None:
+    def _hold_queue(self) -> None:
+        """Apply the limits to what is queued, and let its publishers go on."""
         waiting = list(self._queue)
         self._queue.clear()
         self._queued_bytes = 0
         for outgoing in waiting:
             self._hold(outgoing)
+
+    def _hold_all(self, error: Exception) -> None:
+        self._hold_queue()
         self._failures += 1
         get_logger("EventBroadcaster").warning(
             f"Broadcasting failed {describe_outage(error)}. "
@@ -264,6 +290,9 @@ class BroadcastOutbox:
         return outgoing
 
     def _end_episode(self) -> None:
+        if self._paused:
+            # The owner asked to hold again meanwhile, and the timer runs.
+            return
         self._newest = None
         self._holding = False
         self._failures = 0
@@ -280,6 +309,7 @@ class BroadcastOutbox:
 
     def _replay_or_wait(self) -> None:
         if self._may_replay():
+            self._paused = False
             self._start_sender()
         else:
             self._schedule_replay()
