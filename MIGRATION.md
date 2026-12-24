@@ -1,164 +1,213 @@
 # Migrating to 2.0
 
-These changes apply when you move from 1.0 to 2.0. For a move from 0.x, read
-[the steps to 1.0](#migrating-from-0x-to-10) first.
+These steps move an application from 1.0 to 2.0, the ones that stop it from running first. From
+0.x, take [the steps to 1.0](#migrating-from-0x-to-10) before them. For an agent-assisted
+upgrade, use [the 2.0 migration skill][skill2].
 
-Clients and servers of 0.3, 1.0 and 2.0 work together, so you can update them one at a time.
-One call differs: a server before 1.0.1 cannot drop a single topic and never answers
-`await client.unsubscribe(...)`. A client of 2.0 waits 10 seconds, raises
-`RpcChannelClosedException` and connects again without the topic. It misses the events sent in
-that time. A client of 1.0.1 waits forever, so update such servers before you use this call.
+Clients and servers of 0.3, 1.0 and 2.0 work together, so you can update them one at a time and in
+any order. One call is an exception: a server before 1.0.1 never answers
+`await client.unsubscribe(...)`. Update such servers before you use it. A client of 2.0 raises
+`RpcChannelClosedException` after 10 seconds and connects again without the topic, but misses the
+events of that time.
 
-## Requirements
+| Your application | Steps |
+| --- | --- |
+| Every application | [1](#1-update-the-requirements), [2](#2-replace-what-was-removed) |
+| Runs a client | [3](#3-check-how-the-client-connects), [4](#4-check-how-the-client-stops) |
+| Runs a server | [5](#5-handle-refused-calls), [6](#6-check-delivery-to-clients) |
+| Subclasses a notifier, the RPC methods or the endpoint | [7](#7-update-subclasses) |
+| Shares events through a broker | [8](#8-check-the-broadcaster) |
 
-2.0 requires Python 3.11 or newer, Pydantic 2, `fastapi-websocket-rpc` 1.0 and, for a
-broadcaster, `permit-broadcaster` 0.3. Read
-[the changes of `fastapi-websocket-rpc`][rpc] if your application uses it directly. Check
-[`pyproject.toml`](pyproject.toml) for all dependency bounds. Pass client connection hooks,
-`server_uri`, endpoint remote ID and disconnect options as keyword arguments. So are `sync` and
-`notifier_id` of `publish`, `wait_on_reader` of `run` and `start_client`, and `create_event` of
-`wait_until_ready`.
+## 1. Update the requirements
 
-## Subscriptions and delivery
+2.0 needs Python 3.11, FastAPI 0.135, Pydantic 2.12 (2.14 on Python 3.15), `websockets` 17.4,
+`fastapi-websocket-rpc` 1.0 and `permit-broadcaster` 0.3, or later versions. The extras for the
+broker drivers keep their names. Read [the changes of `fastapi-websocket-rpc`][rpc] too if your
+application imports it or passes its options to `PubSubClient`.
 
-- A subscriber holds each topic once. Subscribing again with the same callback, or again from
-  the same client connection, returns the subscription held before, and a published event
-  arrives once. Two different callbacks of server code under one subscriber ID are both kept.
-- A client that holds a topic and `ALL_TOPICS` gets one message for each event on that topic,
-  where 1.0.1 sent two. Its callbacks for the topic and for `ALL_TOPICS` run on that message.
-- `EventNotifier.unsubscribe` skips topics the subscriber does not hold and leaves the caller's
-  list unchanged. With no topics given, unsubscribe hooks get the topics that this subscriber
-  held, where 1.0.1 passed every topic of the notifier.
-- A client's `unsubscribe` passes its connection to `EventNotifier.unsubscribe` as a third
-  argument, `channel`. A subclass that overrides this method must accept it.
-- `WebSocketRpcEventNotifier`, the default of an endpoint, hands an event to each client
-  connection and does not wait for the client. `publish` returns once callbacks of server code
-  ended, so it no longer tells that a client got the event. Each client gets events in publish
-  order, with the data as it was at the time of the publish. With a plain `EventNotifier`,
-  `publish` waits for the clients.
-- A client that falls too far behind is closed with status 1013 and unsubscribed. It should
-  connect again and catch up. Pass `WebSocketRpcEventNotifier(DeliveryLimits(...))` to change
-  the limits: `reply_timeout` (60 seconds without any acknowledgement while events are
-  pending), `max_pending_bytes` (64 MiB, where each event counts as its JSON data, its topic
-  and 1 KiB) and `max_pending` (no limit). None disables a limit.
-- A notifier subclass can use `restrict`, `topics_of` and `forget`, and override `deliver` to
-  observe or change each delivery. `callback_subscribers` is gone; override `deliver` instead.
-  `deliver` does not see messages that were still queued when a client left or fell too far
-  behind. Override `undelivered` to count those.
+Keep FastAPI, Starlette and Pydantic up to date yourself. The version ranges of this package also
+accept older releases, which may have known vulnerabilities.
 
-## Broadcaster outages
+## 2. Replace what was removed
 
-- `EventBroadcaster` keeps its reader through an outage of the broker and reconnects with a
-  backoff. Clients stay connected, also with `ignore_broadcaster_disconnected=False`. Pass
-  `max_retries` to end the reader after that many failed attempts in a row.
-- Entering the bridge no longer raises when the broker is unreachable. It waits for the first
-  attempt, at most `operation_timeout` seconds, and the reader keeps trying. A URL without a
-  backend or a missing driver now raises when you create the `EventBroadcaster`.
-- `wait_until_done()` and the reader task no longer raise a driver error. They return after the
-  reader gave up.
-- `BroadcasterAlreadyStarted` is gone from `fastapi_websocket_pubsub.event_broadcaster`. Nothing
-  raised it. Starting a reader twice returns the running one.
-- Messages from other servers are missed during an outage. Register `on_reconnect` to bring
-  subscribers up to date after it. `on_disconnect` and `on_give_up` report the other changes.
-- Broadcasts that could not be sent are held in memory, up to `buffer_size` messages and
-  `buffer_max_bytes` bytes, and sent in order after the outage. Before, they were lost. Set
-  `buffer_size=0` to keep it that way. A held broadcast can arrive twice when its connection was
-  lost before the broker confirmed it. Local subscribers get every message at once, as before.
-- After a lost subscription, new broadcasts are held too, until `settle_seconds` after the
-  reconnect, so other servers get them about two seconds late instead of missing them.
-- `buffer_size` and `buffer_max_bytes` also drop the oldest broadcasts, with one warning, when a
-  slow broker keeps them waiting for longer than `operation_timeout`.
-- `on_give_up` and `on_reconnect` wait for the `on_disconnect` callbacks of the same outage, so an
-  `on_disconnect` callback that never returns blocks them.
+Pass these arguments by keyword, also in the `super()` calls of a subclass:
 
-## Refused calls and client publications
+| Call | Keyword only |
+| --- | --- |
+| `PubSubClient(...)` | `on_connect`, `on_disconnect`, `server_uri` |
+| `PubSubClient.publish`, `RpcEventServerMethods.publish` | `sync`, `notifier_id` |
+| `PubSubClient.run`, `PubSubClient.start_client` | `wait_on_reader` |
+| `PubSubClient.wait_until_ready` | `create_event` |
+| `PubSubEndpoint(...)` | `rpc_channel_get_remote_id`, `ignore_broadcaster_disconnected` |
+| `RpcEventServerMethods(...)` | `rpc_channel_get_remote_id` |
+| `EventBroadcaster(...)` | `is_publish_only` |
+| `EventBroadcaster.get_context` | `listen`, `share` |
 
-- A refused `subscribe`, `unsubscribe` or `publish` of a client closes its connection with status
-  1008 and the reason. In 1.0.1 the call returned `False` and the client stayed connected, so an
-  application that reads that `False` must now handle the closed connection. A client waiting for
-  the reply gets `RpcChannelClosedException`.
-- A client of an earlier release connects again right after a refusal and repeats the call. Give
-  it topics it may use, or refuse it in the route before accepting the WebSocket.
-- A channel restriction refuses by raising. `RpcRefusedError(reason, code=1008)` from
-  `fastapi_websocket_rpc` sends its reason to the client, so keep private details out of it. Any
-  other exception refuses with a generic reason and is logged by type.
-- `topics` from a client must be a list of strings, one string or nothing. Repeated topics count
-  once.
-- Restrictions also run before the reply to `publish(sync=False)`, where 1.0.1 replied `True`
-  first. A notifier subclass that checks clients in `notify` must move the check to a channel
-  restriction or to `restrict`, because the background publication carries no channel.
-- `publish(sync=True)` replies once the event is handed to the delivery of every subscribed client
-  and the callbacks of this server have run. It no longer waits for other clients to acknowledge.
-- A publication that started finishes even if its client disconnects. While 100 of those with
-  `sync=False` run for one client, its next one is accepted once one of them ended.
+Replace these names:
+
+| Before | Now |
+| --- | --- |
+| `fastapi_websocket_pubsub.util` | The methods of Pydantic 2 models |
+| `self.logger` in a subclass of the RPC methods | A logger of your application |
+| `BroadcasterAlreadyStarted` | Nothing raised it. Remove its `except` clause |
+| `EventNotifier.callback_subscribers` | Override `EventNotifier.deliver` |
+| `EventNotifier._topics` | `EventNotifier.topics_of(subscriber_id)` |
+| `EventBroadcaster._notifier`, `_id`, `_channel`, `_is_publish_only` | `notifier`, `id`, `channel`, `is_publish_only` |
+| Overriding `EventBroadcaster.__broadcast_notifications__` | Override `send_broadcast` |
+| Overriding `EventBroadcaster.__read_notifications__` | Override `receive_broadcast` |
+| Assigning `endpoint.endpoint.manager` | `PubSubEndpoint(connection_manager=...)` |
+| Changing the callback lists of the RPC endpoint | `on_connect`, `on_disconnect` and `on_error` of `PubSubEndpoint` |
+
+These calls now raise an exception:
+
+- `PubSubClient(topics)` without a callback raises `ValueError`.
+- `run()` and `start_client()` raise `PubSubClientInvalidStateException` while the client runs.
+  Version 1.0.1 started a second run that shared the state of the first.
+- `PubSubEndpoint(notifier=..., broadcaster=bridge)` raises `ValueError` unless both use the same
+  notifier. With `broadcaster=bridge` alone, the endpoint uses the notifier of the bridge.
+- `EventBroadcaster` and `PubSubEndpoint(broadcaster=url)` raise `ValueError` for a URL without a
+  backend, and `ImportError` for a missing driver. Version 1.0.1 raised them when it connected.
+
+The package now has type information. A callback is any async function, whatever it returns:
+`Callable[..., Awaitable[object]]`. `broadcast_type` is any callable that takes the URL and returns
+a `Broadcast`.
+
+The log messages changed, so update alerts that match them. A failed callback or hook is one error
+line without a traceback. It names the exception type and the line of your code that raised it.
+
+## 3. Check how the client connects
+
+- **Waits.** The client waits a random time before it connects again: up to 1 second at first, then
+  up to twice as long after each failure, and 120 seconds at most. A connection that ends within 60
+  seconds counts as a failure. After close code 1008 or 1013 it always waits, 30 seconds at most.
+  Version 1.0.1 connected again at once.
+- **Refused handshakes.** The client also keeps trying after status 401 or 403. To end it with the
+  error instead, pass the options of the RPC client. They still retry other failed connections.
+
+  ```python
+  from fastapi_websocket_rpc import WebSocketRpcClient
+
+  client = PubSubClient(retry_config=WebSocketRpcClient.DEFAULT_RETRY_CONFIG)
+  ```
+
+- **Configuration errors.** A URI that is not a WebSocket URL, an unknown connection option such as
+  `extra_headers`, or a missing extra ends the client at once. `run()` raises the error, and it is
+  the cause of the one from `wait_until_ready()`. Version 1.0.1 tried again forever.
+- **Your own `retry_config`.** When its `stop` condition is met, the error of the last attempt ends
+  the client. Version 1.0.1 started over.
+- **Readiness.** The client is ready once the server accepted its topics. If the server refuses
+  them, the connection closes and the client tries again after a wait. With `retry_config=False`
+  the client ends with `SubscriptionsRefusedError`.
+- **Failures.** `await client.wait_until_ready()` raises `PubSubClientInvalidStateException` when
+  the client ended because its connection failed, or when it is disconnected or cancelled during
+  the wait.
+
+## 4. Check how the client stops
+
+- Cancelling the task that runs a client ends it in every phase. Version 1.0.1 retried a cancelled
+  connection attempt.
+- `await client.disconnect()` also ends a connection attempt and the wait before the next one. It no
+  longer raises the error of a client that failed or was cancelled. `await client.wait_until_done()`
+  does.
+- In a callback, `disconnect()` returns at once. The client then cancels its running connect and
+  topic callbacks, and waits for the disconnect callbacks.
+- A connect callback is cancelled when its connection closes or when another connect callback
+  fails. If it holds resources, release them in a `finally` block.
+
+## 5. Handle refused calls
+
+A server now closes the connection of a client whose `subscribe`, `unsubscribe` or `publish` it
+refuses, with status 1008 and a reason. Before, the call returned `False` and the client stayed
+connected.
+
+- **In a client,** replace a check for `False` with handling of the closed connection. A refused
+  `publish` or `unsubscribe` raises `RpcChannelClosedException` from `fastapi_websocket_rpc`. A
+  refused `subscribe` raises `SubscriptionsRefusedError`. The client keeps a refused topic and asks
+  again on every connection, so unsubscribe it. Keep the check for `False` while a server of an
+  earlier release is in use.
+- **In a server,** clients of earlier releases connect again right after a refusal and repeat the
+  call. Give them topics they may use, or refuse them in the route before you accept the WebSocket.
+- **In a channel restriction,** raise `RpcRefusedError(reason)` from `fastapi_websocket_rpc` to tell
+  the client why, and keep private details out of the reason. Any other exception refuses with a
+  generic reason.
+- **A refused `publish(sync=False)`** closes the connection too.
+- `topics` from a client must be a list of strings, one string or nothing. Anything else is refused.
+- **Topic limits.** A client may hold 50,000 topics, and one call may name as many. A topic may have
+  4,096 characters. A call past a limit is refused. Change the limits with
+  `PubSubEndpoint(topic_limits=TopicLimits(max_topics=..., max_length=...))`. None turns one off.
+  With your own notifier, pass `topic_limits` to the notifier instead. Server code has no limits.
 - An exception from a subscribe or unsubscribe hook closes the connection with status 1011.
 
-## Endpoint hooks
+## 6. Check delivery to clients
 
-- `PubSubEndpoint` accepts `connection_manager`, `delivery_limits` and `on_error`. Replace code
-  that assigned to `endpoint.endpoint.manager` or to private lists of the RPC endpoint.
-- `methods_class` may be any callable that takes the notifier and returns
-  `RpcEventServerMethods`. `endpoint.notify` calls `endpoint.publish`, so a subclass overrides
-  `publish` alone. As before, publications of clients reach neither: override `publish` of the
-  methods class for them.
-- With `rpc_channel_get_remote_id=True` on the methods class, a client no longer gets the events
-  it publishes itself. Without that option it never did.
-- When a client disconnects, the endpoint calls `notifier.forget(subscriber_id, channel)`. A
-  notifier subclass that overrides `unsubscribe` to track clients that left must override
-  `forget` too.
-- With `ignore_broadcaster_disconnected=False`, clients are closed with status 1013 when the
-  broadcast reader ends. Before, the connection ended without a close frame.
+- **`publish` does not wait for clients.** It returns when the event is queued for each client and
+  the callbacks of this server have ended. This also holds for the reply to a client's
+  `publish(sync=True)`. If you need to know that a client got an event, let the client answer.
+- **A slow client is closed.** After 60 seconds without an acknowledgement, or with more than 64 MiB
+  waiting for one, the server closes the client with status 1013 and unsubscribes it. The client
+  should connect again and catch up. Change the limits with
+  `PubSubEndpoint(delivery_limits=DeliveryLimits(...))`: `reply_timeout`, `max_pending_bytes` and
+  `max_pending`, which is not set by default. None disables a limit. In bytes, each event counts
+  as its JSON data, its topic and 1 KiB.
+- **Order and content.** Each client gets events in publish order, with the data as it was at the
+  time of the publish.
+- **Each topic counts once.** A client that subscribes twice to a topic gets each event once. The
+  same holds for a callback of server code. Two different callbacks under one subscriber ID both
+  get the event. A client that holds a topic and `ALL_TOPICS` gets one message for both, and runs
+  the callbacks of both.
+- **A publication of a client** that passed the restrictions finishes even if the client
+  disconnects. If the client leaves before that, nothing is published. A client can have 100
+  publications running, with or without a reply. Its next one waits until one ended.
+- An endpoint with a plain `EventNotifier` waits for every client. Use
+  `WebSocketRpcEventNotifier`, the default.
 
-## Client lifecycle
+## 7. Update subclasses
 
-- Cancelling the task that runs a client ends it in every phase. Version 1.0.1 retried a
-  cancelled connection attempt.
-- `await client.disconnect()` also ends a pending connection attempt and the wait before the
-  next one. It no longer raises the error of a client that failed or was cancelled. Use
-  `await client.wait_until_done()` to get that error.
-- A client runs once at a time. `run()` and `start_client()` raise
-  `PubSubClientInvalidStateException` while it runs. Version 1.0.1 started a second run, and
-  both used the same state.
-- `disconnect()` returns at once when a callback calls it. The client then cancels its running
-  connect and topic callbacks, and waits for the disconnect callbacks.
-- A connect callback is cancelled when its connection closes or when another connect callback
-  fails. Handle `asyncio.CancelledError` in a `finally` block when it holds resources.
+- **`trigger_callback` of a notifier** runs only for callbacks of server code. Override `deliver`
+  to see deliveries to clients too, and `undelivered` to count the messages that a client had not
+  acknowledged when its connection ended.
+- **`unsubscribe` of a notifier** gets the connection of the client as a third argument, `channel`.
+  When a client disconnects, the endpoint calls `forget(subscriber_id, channel)` instead. A subclass
+  that tracks clients must override both.
+- **Unsubscribe hooks** of a client that disconnects now get only the topics that it held.
+- **`notify` of a notifier** gets no channel for a publication with `sync=False`. Move checks of
+  clients to a channel restriction or to `restrict`.
+- **A subclass of `RpcEventServerMethods`** refuses a call by raising `RpcRefusedError`.
+  `parse_topics(topics, self.event_notifier.topic_limits)` returns the topics of a call as a list.
+  `methods_class` also takes a function that returns the methods.
+- **`notify` of an endpoint** calls `publish`, so override `publish` alone. As before, publications
+  of clients reach neither. Override `publish` of the RPC methods for them.
+- **`rpc_channel_get_remote_id=True` on the RPC methods** no longer sends a client the events that
+  it publishes itself. Without that option it never got them.
 
-## Client reconnection
+## 8. Check the broadcaster
 
-- The client retries every failed attempt, also a handshake refused with 401 or 403. Version
-  1.0.1 raised after a refused handshake. To get that error, and the retries of every other
-  failure, pass the configuration of the RPC client:
-  `PubSubClient(retry_config=WebSocketRpcClient.DEFAULT_RETRY_CONFIG)`.
-- An error in the configuration ends the client at once: a URI that is not a WebSocket URL, an
-  unknown connection option such as `extra_headers`, or a missing extra. `run()` raises the
-  error, and it is the cause of the one from `wait_until_ready()`. Version 1.0.1 tried again
-  forever.
-- The wait between attempts is random, up to 1 second at first, and up to twice as long after
-  each failure, 120 seconds at most. A connection that closes within 60 seconds counts as a
-  failure. In 1.0.1 the client connected again at once after a close.
-- After close code 1008 or 1013 the client always waits, 30 seconds at most.
-- When a `retry_config` has a `stop` condition, the error of the last attempt ends the client.
-  Version 1.0.1 started over.
-- The RPC library logs the reason of a failed attempt or an abnormal close as one warning.
-  The client logs each connection and the next wait at INFO, with the host and port of the
-  server only. A client started with `start_client` that ends for good logs an error.
-
-## Client readiness and types
-
-- A client whose topics the server refuses is not ready. It closes the connection and tries again
-  after a wait. In 1.0.1 it reported that it was ready and got no events. With `retry_config=False`
-  the client ends with `SubscriptionsRefusedError`, a `PubSubClientException`, whatever the
-  release of the server. A server of 2.0 adds its reason.
-- `await client.subscribe(...)` on a client that is ready raises `SubscriptionsRefusedError` too
-  when a server of 2.0 refuses the topic. An earlier server still replies `False`.
-- Callbacks are typed `Callable[..., Awaitable[object]]`: any async function, whatever it returns.
-  `on_connect` and `on_disconnect` accept any sequence. `methods_class` accepts a class or a
-  factory that takes the client.
-
-`await client.wait_until_ready()` raises `PubSubClientInvalidStateException` when the client
-stopped, because its connection failed or because it was disconnected or cancelled. In 1.0.1 it
-waited forever.
+- **`register_route` starts the bridge.** In 1.0.1 only `main_loop` did, so a server that used
+  `register_route` got no events from other servers. Code that enters the bridge for this reason
+  is no longer needed.
+- **Clients stay connected during an outage of the broker,** also with
+  `ignore_broadcaster_disconnected=False`. The bridge reconnects with a backoff and tries forever.
+  With `max_retries` it gives up after that many failed attempts in a row. Clients are then closed
+  with status 1013 if `ignore_broadcaster_disconnected` is False.
+- **Events of other servers are missed during an outage.** Register `on_reconnect` to bring
+  subscribers up to date. `on_disconnect` and `on_give_up` report the other changes. The callbacks
+  of `on_disconnect` must return: the ones of `on_reconnect` and `on_give_up` wait for them.
+- **Events of this server are held** during an outage, up to 10,000 messages and 64 MiB. Before,
+  they were lost. The bridge sends them in order `settle_seconds` after the reconnect, 2 by
+  default. New events wait until then too, so other servers get them late instead of missing them.
+  Clients of this server get every event at once. A held event can arrive twice. Set
+  `buffer_size=0` to hold none.
+- **A slow broker can lose events.** When events wait for longer than `operation_timeout`, the
+  same limits apply, and the oldest are dropped with one warning. Before that time, up to 4 times
+  both limits may wait, and at least 1,000 events and 4 MiB.
+- **The end of the bridge can take longer.** When the last listener leaves, callbacks of server code
+  that still handle events of other servers get `operation_timeout` seconds. The bridge then cancels
+  them with one warning. Leaving the bridge waits for them, so do not close it from such a callback.
+  It then tries to send what is held, for at most `operation_timeout` seconds more.
+- **An unreachable broker raises no error.** Entering the bridge waits for the first attempt, at
+  most `operation_timeout` seconds, and the bridge keeps trying. The reader task returns after it
+  gave up. Use `is_healthy` in a health check.
+- **Remove your own reconnects** around the bridge. They compete with the ones of the library.
 
 # Migrating from 0.x to 1.0
 
@@ -170,6 +219,7 @@ These changes apply to the [published 1.0 series][history]. For an agent-assiste
 The 1.0 releases require Python 3.9 or later and `websockets` 14 or later. Check application
 manifests, server images and CI before refreshing the lockfile. A project pinned to Python 3.8
 may still resolve an older 0.x release. Check the actual environment after installing.
+With `websockets` 14, `PubSubClient` takes `additional_headers` instead of `extra_headers`.
 
 ```sh
 uv pip show fastapi-websocket-pubsub
@@ -194,9 +244,10 @@ on one, publish through the other, and check that the subscriber receives the ex
 
 Keep the `fastapi_websocket_pubsub` import. Await readiness before publishing. A client callback
 accepts both `topic` and `data` keywords. The 1.0.1 client can unsubscribe while connected.
-A failed callback or hook is one error line with the type of its exception and the line of your
-code that raised it, without a traceback. Update alerts that match the messages of 1.0.1.
+Payload logs moved to debug level. Use a synthetic event in tests and avoid enabling debug logs
+on sensitive topics.
 
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
+[skill2]: skills/fastapi-websocket-pubsub-2-migration/SKILL.md
 [rpc]: https://github.com/permitio/fastapi_websocket_rpc/blob/master/MIGRATION.md
