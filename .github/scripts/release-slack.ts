@@ -1,5 +1,6 @@
 // The notify job of release.yml runs this after every release attempt.
 import {
+  codeSpan,
   contextBlock,
   ended,
   type Env,
@@ -54,9 +55,9 @@ export function buildReleasePayload(env: Env): SlackPayload {
       ? `\nCheck <${REGISTRY_URL}|PyPI> before retrying. Upload may have finished.`
       : '';
     return {
-      text: `:x: Release failed for ${PACKAGE} ${escapeMrkdwn(tag)}. ${reason}.`,
+      text: `:x: Release failed for ${codeSpan(context.repo)} ${escapeMrkdwn(tag)}. ${reason}.`,
       blocks: [
-        header(`:x: Release failed for ${PACKAGE} ${tag}`),
+        header(`:x: Release failed for ${context.repo} ${tag}`),
         section(`${link}\n${lines.join('\n')}${advice}`),
         contextBlock(context),
       ],
@@ -73,9 +74,10 @@ export function buildReleasePayload(env: Env): SlackPayload {
     throw new InputError('A published package must have a stable X.Y.Z or vX.Y.Z tag.');
   }
   const project = `<${REGISTRY_URL}/${version}/|${PACKAGE} ${version}>`;
+  const text = `:rocket: Release ${version} of ${codeSpan(context.repo)} published on PyPI.`;
   return {
-    text: `:rocket: ${PACKAGE} ${version} is available on PyPI.`,
-    blocks: [section(`:rocket: *Published on PyPI*\n${project} · ${link}`), contextBlock(context)],
+    text,
+    blocks: [section(`${text}\n${project} · ${link}`), contextBlock(context)],
     unfurl_links: false,
     unfurl_media: false,
   };

@@ -30,6 +30,7 @@ for (const [file, secret] of [
         const [payload] = posted(recorded);
         assert.ok(payload);
         assert.deepEqual(validatePayload(payload), payload);
+        assert.ok(payload.text.includes(RUNNER_ENV.GITHUB_REPOSITORY));
         const text = JSON.stringify(payload);
         assert.doesNotMatch(text, /<!channel>|@here|<https:\/\/evil\.invalid|\*bold\*/u);
         assert.ok(!text.includes(TRUNCATED));

@@ -32,6 +32,9 @@ for (const tag of ['1.2.3', 'v1.2.3']) {
     const [payload] = posted(recorded);
     assert.ok(payload);
     assert.deepEqual(validatePayload(payload), payload);
+    assert.match(payload.text, /Release .*published on PyPI/u);
+    assert.ok(payload.text.includes(env.GITHUB_REPOSITORY));
+    assert.ok(JSON.stringify(payload.blocks[0]).includes(env.GITHUB_REPOSITORY));
     const text = JSON.stringify(payload.blocks);
     assert.ok(text.includes(env.RELEASE_URL));
     assert.ok(text.includes('https://pypi.org/project/fastapi-websocket-pubsub/1.2.3/'));
@@ -51,6 +54,8 @@ for (const { name, variable } of RELEASE_JOBS) {
       };
       const message = buildReleasePayload(env);
       assert.match(message.text, /Release failed/u);
+      assert.ok(message.text.includes(env.GITHUB_REPOSITORY));
+      assert.ok(JSON.stringify(message.blocks[0]).includes(env.GITHUB_REPOSITORY));
       assert.ok(message.text.includes(name));
       assert.equal(
         JSON.stringify(message.blocks).includes('before retrying'),
