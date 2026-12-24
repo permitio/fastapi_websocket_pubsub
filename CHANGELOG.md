@@ -36,6 +36,11 @@ Thanks for the pull requests behind parts of this version: @shaulk ([#63](https:
 - `PubSubEndpoint`, `EventNotifier` and `EventBroadcaster` have public hooks, so that a custom
   server needs no private names.
 
+## 1.0.2 · 2026-12-24
+
+- Requires `permit-broadcaster` below 0.3 and `fastapi-websocket-rpc` below 0.2, for applications
+  that stay on 1.0. The code is the same as in 1.0.1.
+
 ## [1.0.1][v101] · 2025-06-26
 
 Added `PubSubClient.unsubscribe` to stop receiving a topic without disconnecting.
