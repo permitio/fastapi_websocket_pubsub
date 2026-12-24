@@ -37,6 +37,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
   and 1 KiB) and `max_pending` (no limit). None disables a limit.
 - A notifier subclass can use `restrict`, `topics_of` and `forget`, and override `deliver` to
   observe or change each delivery. `callback_subscribers` is gone; override `deliver` instead.
+  `deliver` does not see messages that were still queued when a client left or fell too far
+  behind. Override `undelivered` to count those.
 
 ## Broadcaster outages
 

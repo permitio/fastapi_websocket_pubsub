@@ -509,6 +509,101 @@ async def test_subclass_observes_deliveries_to_peers() -> None:
     assert delivered == [1]
 
 
+class Counting(WebSocketRpcEventNotifier):
+    """Keep what each lost peer had not acknowledged."""
+
+    def __init__(self, limits: DeliveryLimits | None = None) -> None:
+        super().__init__(limits)
+        self.lost: list[tuple[str, int]] = []
+
+    @override
+    def undelivered(self, channel: RpcChannel, pending: PendingDeliveries) -> None:
+        self.lost.append((channel.id, pending.messages))
+
+
+@pytest.mark.parametrize("count", [1, 100])
+async def test_subclass_observes_what_a_peer_that_left_did_not_get(count: int) -> None:
+    notifier = Counting()
+    peer = await join(notifier, reading=False)
+    for number in range(count):
+        await notifier.notify("orders", number)
+    await drain()
+    await peer.on_disconnect()
+    await drain()
+    assert notifier.lost == [(peer.id, count)]
+
+
+async def test_subclass_observes_what_a_slow_peer_did_not_get() -> None:
+    notifier = Counting(DeliveryLimits(max_pending=40))
+    peer = await join(notifier, reading=False)
+    for number in range(50):
+        await notifier.notify("orders", number)
+    await drain()
+    assert peer.isClosed()
+    assert notifier.lost == [(peer.id, 40)]
+
+
+async def test_peer_that_got_everything_has_nothing_undelivered() -> None:
+    notifier = Counting()
+    peer = await join(notifier)
+    await notifier.notify("orders", 1)
+    await drain()
+    await peer.on_disconnect()
+    await drain()
+    assert notifier.lost == []
+
+
+async def test_failing_observer_of_undelivered_messages_stops_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Failing(WebSocketRpcEventNotifier):
+        @override
+        def undelivered(self, channel: RpcChannel, pending: PendingDeliveries) -> None:
+            msg = "private detail"
+            raise ValueError(msg)
+
+    notifier = Failing(DeliveryLimits(max_pending=1))
+    slow = await join(notifier, reading=False)
+    fast = await join(notifier)
+    for number in range(2):
+        await notifier.notify("orders", number)
+        await drain()
+    assert slow.isClosed()
+    assert notifier.topics_of(slow.id) == frozenset()
+    assert [fast.received.get_nowait(), fast.received.get_nowait()] == [0, 1]
+    [_, line] = warnings(caplog)
+    assert "ValueError" in line
+    assert "private detail" not in line
+
+
+async def test_delivery_that_forgets_its_lost_peer_is_not_cancelled() -> None:
+    class Forgetting(WebSocketRpcEventNotifier):
+        forgotten = 0
+
+        @override
+        async def deliver(self, subscription: Subscription, data: object) -> None:
+            try:
+                await super().deliver(subscription, data)
+            except RpcChannelClosedException:
+                await self.forget(subscription.subscriber_id, subscription.channel)
+                await asyncio.sleep(0)
+                self.forgotten += 1
+
+    notifier = Forgetting()
+    # No endpoint here: only the notifier learns that the connection is gone.
+    channel = RpcChannel(RpcMethodsBase(), Socket())
+
+    async def lose(_subscription: Subscription, _data: object) -> None:
+        await channel.close()
+        raise RpcChannelClosedException
+
+    await notifier.subscribe(channel.id, "orders", lose, channel)
+    await notifier.notify("orders", 1)
+    await drain()
+    assert notifier.forgotten == 1
+    assert notifier.topics_of(channel.id) == frozenset()
+
+
 async def test_delivery_that_times_out_closes_the_peer(caplog: pytest.LogCaptureFixture) -> None:
     """A channel may have its own limit for a reply. The event is lost, so the peer resyncs."""
     notifier = WebSocketRpcEventNotifier()

@@ -112,6 +112,18 @@ class WebSocketRpcEventNotifier(EventNotifier):
         silent = asyncio.get_running_loop().time() - peer.silent_since
         return PendingDeliveries(peer.messages, peer.size, silent)
 
+    def undelivered(self, channel: RpcChannel, pending: PendingDeliveries) -> None:
+        """Observe the messages that a peer never acknowledged. Override it to count or log them.
+
+        It runs once for a connection that ended, or that is closed for falling behind, with
+        messages pending. The default does nothing.
+
+        Args:
+            channel: The connection of that peer.
+            pending: What the peer had not acknowledged. It may have received some of it. A
+                message that went past a limit, and those published later, are not in it.
+        """
+
     @override
     async def forget(self, subscriber_id: SubscriberId, channel: RpcChannel | None = None) -> None:
         """Remove a subscriber that left, with the messages still queued for it.
@@ -128,7 +140,10 @@ class WebSocketRpcEventNotifier(EventNotifier):
         else:
             peers = [self._peers[channel]] if channel in self._peers else []
         for peer in peers:
-            self._discard_queued(peer, subscriber_id)
+            if peer.channel.isClosed():
+                self._close(peer, "the connection was lost")
+            else:
+                self._discard_queued(peer, subscriber_id)
         await super().forget(subscriber_id, channel)
 
     @override
@@ -199,9 +214,6 @@ class WebSocketRpcEventNotifier(EventNotifier):
             if peer.closing:
                 return
             if peer.channel.isClosed() or isinstance(exc, RpcChannelClosedException):
-                get_logger("EventNotifier").debug(
-                    f"Peer {peer.channel.id} left with messages pending"
-                )
                 self._close(peer, "the connection was lost")
                 return
             get_logger("EventNotifier").warning(
@@ -259,16 +271,33 @@ class WebSocketRpcEventNotifier(EventNotifier):
 
     def _close(self, peer: _Peer, reason: str) -> None:
         """Stop all deliveries to a peer and end its connection."""
+        if peer.closing:
+            return
+        pending = self.pending(peer.channel)
         peer.closing = True
         peer.queue.clear()
         peer.messages = peer.size = 0
         for worker in peer.workers:
-            worker.cancel()
+            # The delivery that found the connection gone ends by itself.
+            if worker is not asyncio.current_task():
+                worker.cancel()
+        self._report_undelivered(peer.channel, pending)
         if peer.channel.isClosed():
             # The endpoint is unsubscribing it already.
             self._drop_record(peer)
         else:
             self._spawn(self._disconnect(peer, reason))
+
+    def _report_undelivered(self, channel: RpcChannel, pending: PendingDeliveries) -> None:
+        get_logger("EventNotifier").debug(
+            f"Peer {channel.id} did not acknowledge {pending.messages} messages"
+        )
+        try:
+            self.undelivered(channel, pending)
+        except Exception as exc:  # noqa: BLE001 - an override may raise anything.
+            get_logger("EventNotifier").warning(
+                f"Observing undelivered messages failed ({type(exc).__name__})"
+            )
 
     async def _disconnect(self, peer: _Peer, reason: str) -> None:
         try:

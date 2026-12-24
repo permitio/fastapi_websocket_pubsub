@@ -261,7 +261,7 @@ event. With `sync=False` the reply comes right after the checks.
 | Argument | Use |
 | --- | --- |
 | `methods_class` | A subclass of `RpcEventServerMethods`, or a callable returning one, to check calls beyond their topics. Read topics through `parse_topics` before checking them. |
-| `notifier` | A subclass of `WebSocketRpcEventNotifier` to observe or change deliveries. |
+| `notifier` | A subclass of `WebSocketRpcEventNotifier`. Override `deliver` to observe or change deliveries, and `undelivered` to count what a client that left or fell behind never acknowledged. |
 | `delivery_limits` | `DeliveryLimits` for the default notifier. By default a client is closed with status 1013 after 60 seconds without an acknowledgement, or when more than 64 MiB wait for one. |
 | `connection_manager` | A subclass of `ConnectionManager` from `fastapi_websocket_rpc` to track or close client connections. |
 | `on_connect`, `on_disconnect` | Lists of async functions called with the RPC channel. After a disconnect, `channel.close_code` and `channel.close_reason` say why. |

@@ -42,6 +42,11 @@ class CountingNotifier(WebSocketRpcEventNotifier):
         await super().deliver(subscription, data)
         self.delivered += 1
 
+    @override
+    def undelivered(self, channel: "RpcChannel", pending: PendingDeliveries) -> None:
+        super().undelivered(channel, pending)
+        self.delivered -= pending.messages
+
     async def leave(self, subscriber_id: str, channel: "RpcChannel") -> None:
         """Check, inspect and remove one peer."""
         assert_type(self.topics_of(subscriber_id), frozenset[str])
