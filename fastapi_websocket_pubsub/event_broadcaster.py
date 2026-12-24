@@ -171,6 +171,11 @@ class EventBroadcaster:
         return self._channel
 
     @property
+    def is_publish_only(self) -> bool:
+        """Whether the default context skips the reader."""
+        return self._is_publish_only
+
+    @property
     def is_connected(self) -> bool:
         """Whether the reader is subscribed, so messages from other servers arrive."""
         return self._reader_is_running() and self._connected

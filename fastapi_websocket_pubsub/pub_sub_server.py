@@ -176,7 +176,9 @@ class PubSubEndpoint:
             await self.endpoint.main_loop(websocket, **kwargs)
             return
         async with self.broadcaster:
-            reader = self.broadcaster.get_reader_task()
+            # A publish-only bridge may have a reader that belongs to another listener.
+            only_publishes = self.broadcaster.is_publish_only
+            reader = None if only_publishes else self.broadcaster.get_reader_task()
             if self._ignore_broadcaster_disconnected or reader is None:
                 await self.endpoint.main_loop(websocket, **kwargs)
                 return

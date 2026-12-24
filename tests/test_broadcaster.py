@@ -1337,3 +1337,19 @@ async def test_connections_end_with_the_reader(
         if not reads:
             peer.socket.transport.abort()
     await until(lambda: bridge.get_reader_task() is None)
+
+
+async def test_a_publish_only_endpoint_does_not_depend_on_the_reader_of_another(
+    app: "FastAPI", uri: str
+) -> None:
+    bridge = make_bridge(Backbone(), is_publish_only=True)
+    endpoint = PubSubEndpoint(broadcaster=bridge, ignore_broadcaster_disconnected=False)
+    endpoint.register_route(app)
+    listening = bridge.get_listening_context()
+    await listening.__aenter__()
+    async with open_peer(uri) as peer:
+        assert await peer.call("ping") == "pong"
+        await listening.__aexit__()
+        assert bridge.get_reader_task() is None
+        await asyncio.sleep(0.02)
+        assert await peer.call("ping") == "pong"
