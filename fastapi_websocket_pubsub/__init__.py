@@ -12,6 +12,7 @@ from fastapi_websocket_pubsub.event_notifier import (
 )
 from fastapi_websocket_pubsub.pub_sub_client import PubSubClient
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
+from fastapi_websocket_pubsub.rpc_event_methods import parse_topics
 
 __all__ = [
     "ALL_TOPICS",
@@ -25,4 +26,5 @@ __all__ = [
     "SubscriptionId",
     "Topic",
     "TopicList",
+    "parse_topics",
 ]
