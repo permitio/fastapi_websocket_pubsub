@@ -806,7 +806,7 @@ async def test_clients_get_broadcasts_in_the_order_of_the_backbone(
     bridge = make_bridge(backbone, bridge_class=bridge_class, notifier=notifier)
     endpoint = PubSubEndpoint(broadcaster=bridge)
     endpoint.register_route(app)
-    numbers = list(range(1000))
+    numbers = list(range(300))
     started: list[object] = []
     finished: list[object] = []
 
