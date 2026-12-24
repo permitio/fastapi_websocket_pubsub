@@ -35,6 +35,14 @@ jobs:
           checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
           python-version: '3.14.10'
           enable-cache: false
+      # A published release cannot be replaced, so master must be ready before one is made.
+      - name: Require released dependencies outside pull requests
+        if: github.event_name != 'pull_request'
+        run: |
+          if grep 'source = { git = ' uv.lock; then
+            echo '::error::uv.lock takes a package from Git. Lock its released version.'
+            exit 1
+          fi
       - name: Require a stable release of a merged commit
         if: github.event_name == 'release'
         env:

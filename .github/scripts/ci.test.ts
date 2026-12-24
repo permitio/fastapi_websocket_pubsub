@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
 
 interface Step {
+  if?: string;
   uses?: string;
   run?: string;
   with?: Record<string, unknown>;
@@ -38,7 +39,11 @@ interface Workflow {
 }
 
 function workflow(name: string): Workflow {
-  return parse(readFileSync(`.github/workflows/${name}.yml`, 'utf8')) as Workflow;
+  return parse(read(`.github/workflows/${name}.yml`)) as Workflow;
+}
+
+function read(path: string): string {
+  return readFileSync(path, 'utf8');
 }
 
 const ci = workflow('tests');
@@ -243,6 +248,28 @@ test('release tags must match the committed version on master', (context) => {
   }
 });
 
+test('only a pull request may lock a package from Git', (context) => {
+  const step = validation.jobs['check']?.steps.find((item) => item.run?.includes('git = '));
+  assert.ok(step?.run);
+  assert.equal(step.if, "github.event_name != 'pull_request'");
+  const guard = step.run;
+  const directory = mkdtempSync(join(tmpdir(), 'lock-check-'));
+  context.after(() => rmSync(directory, { recursive: true }));
+  const run = (source: string) => {
+    writeFileSync(join(directory, 'uv.lock'), `[[package]]\nname = "one"\nsource = ${source}\n`);
+    return spawnSync('bash', ['-euo', 'pipefail', '-c', guard], { cwd: directory }).status;
+  };
+  assert.equal(run('{ registry = "https://pypi.org/simple" }'), 0);
+  assert.equal(run('{ git = "https://example.com/one?branch=fix#abc" }'), 1);
+});
+
+test('the exceptions for packages from Git go away together with them', () => {
+  const fromGit = read('uv.lock').includes('source = { git = ');
+  assert.equal(read('pyproject.toml').includes('[tool.uv.sources]'), fromGit);
+  assert.equal(read('.github/workflows/validate.yml').includes('@ git+https:'), fromGit);
+  assert.equal(read('.github/scripts/audit.sh').includes('--no-emit-package'), fromGit);
+});
+
 test('Trivy distinguishes findings and incomplete scans from clean runs', (context) => {
   const directory = mkdtempSync(join(tmpdir(), 'audit-test-'));
   context.after(() => rmSync(directory, { recursive: true }));
@@ -285,7 +312,7 @@ test('Trivy distinguishes findings and incomplete scans from clean runs', (conte
 });
 
 test('Dependabot tracks the private tooling package outside the workflow directory', () => {
-  const config = parse(readFileSync('.github/dependabot.yml', 'utf8')) as {
+  const config = parse(read('.github/dependabot.yml')) as {
     updates: {
       'package-ecosystem': string;
       directory: string;
@@ -298,7 +325,7 @@ test('Dependabot tracks the private tooling package outside the workflow directo
     npm.ignore?.find((entry) => entry['dependency-name'] === '@types/node')?.['update-types'],
     ['version-update:semver-major'],
   );
-  const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {
+  const pkg = JSON.parse(read('package.json')) as {
     private: boolean;
     engines: { node: string };
     devDependencies: { '@types/node': string };
@@ -308,7 +335,7 @@ test('Dependabot tracks the private tooling package outside the workflow directo
 });
 
 test('Dependabot leaves the lower bounds of the published ranges alone', () => {
-  const { updates } = parse(readFileSync('.github/dependabot.yml', 'utf8')) as {
+  const { updates } = parse(read('.github/dependabot.yml')) as {
     updates: { 'package-ecosystem': string; 'versioning-strategy'?: string }[];
   };
   const python = updates.find((entry) => entry['package-ecosystem'] === 'uv');
