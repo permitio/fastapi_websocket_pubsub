@@ -16,7 +16,7 @@
     "@types/node": "26.6.12",
     "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "yaml": "2.9.1"
   },
   "engines": {
