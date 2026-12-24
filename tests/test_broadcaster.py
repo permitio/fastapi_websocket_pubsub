@@ -171,7 +171,7 @@ async def collect(bridge: EventBroadcaster, topic: str = "paid") -> list[object]
 
 @pytest.fixture(params=[False, True], ids=["iteration ends", "iteration raises"])
 def backbone(request: pytest.FixtureRequest) -> Backbone:
-    """Lose a connection as permit-broadcaster 0.2.7 does, and as a raised backend error."""
+    """Lose a connection without and with an error, as the backends of permit-broadcaster do."""
     return Backbone(raises=request.param)
 
 

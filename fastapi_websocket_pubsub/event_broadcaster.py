@@ -2,9 +2,9 @@ import asyncio
 import random
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
-from typing import TYPE_CHECKING, Self, cast
+from typing import TYPE_CHECKING, Self
 
-from broadcaster import Broadcast, Event
+from broadcaster import Broadcast
 from fastapi_websocket_rpc.utils import gen_uid
 from pydantic import BaseModel, ValidationError
 
@@ -14,7 +14,7 @@ from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList
 from fastapi_websocket_pubsub.logger import describe_error, describe_outage, get_logger
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterable, Coroutine
+    from collections.abc import AsyncGenerator, Coroutine
 
     from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 
@@ -151,10 +151,10 @@ class EventBroadcaster:
             max_entries=buffer_size,
             max_bytes=buffer_max_bytes,
         )
-        # Deliveries of the current reader, which ends them when it is stopped.
-        self._deliveries: set[asyncio.Task[None]] = set()
         # The event loop keeps only weak references to tasks.
         self._tasks: set[asyncio.Task[None]] = set()
+        # Deliveries of the current reader, which ends them when it is stopped.
+        self._deliveries: set[asyncio.Task[None]] = set()
 
     @property
     def id(self) -> NotifierId:
@@ -508,8 +508,7 @@ class EventBroadcaster:
                 attempted.set()
                 cause = "(connection closed)"
                 try:
-                    # permit-broadcaster 0.2.7 declares an optional iterator but yields events.
-                    async for event in cast("AsyncIterable[Event]", subscriber):
+                    async for event in subscriber:
                         received = True
                         await self._receive(event.message)
                 except Exception as exc:  # noqa: BLE001 - any backend error ends the session.
