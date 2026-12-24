@@ -920,3 +920,15 @@ async def test_start_client_async_connects_once(
     assert channels.empty()
     assert not client.is_ready()
     await client.disconnect()
+
+
+def test_disconnect_after_the_event_loop_of_the_client_closed() -> None:
+    client = PubSubClient()
+
+    async def leave_it_running() -> None:
+        # Nothing listens on this port.
+        client.start_client("ws://127.0.0.1:1/pubsub")
+        await asyncio.sleep(0.05)
+
+    asyncio.run(leave_it_running())
+    asyncio.run(client.disconnect())

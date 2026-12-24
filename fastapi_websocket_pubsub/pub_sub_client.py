@@ -210,12 +210,16 @@ class PubSubClient:
         if not self._running_callbacks.isdisjoint(_enclosing_callbacks.get()):
             return
         task = self._run_task
-        ends = [end for end in (task, self._run_ended) if end is not None]
+        # A task that is done may belong to an event loop that is closed.
+        ends = [end for end in (task, self._run_ended) if end is not None and not end.done()]
         if ends:
             # Cancelling this call must not cancel the client, which may be what cancels it.
             await asyncio.shield(asyncio.gather(*ends, return_exceptions=True))
-            if self._run_task is task:
-                self._run_task = None
+        if task is not None and self._run_task is task:
+            self._run_task = None
+            if not task.cancelled():
+                # Without this, asyncio logs the failure as one that nobody retrieved.
+                task.exception()
 
     async def run(self, uri: str, *, wait_on_reader: bool = True) -> None:
         """Reconnect after a remote disconnect until stopped or cancelled.
