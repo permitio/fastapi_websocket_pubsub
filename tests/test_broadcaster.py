@@ -261,6 +261,8 @@ async def test_reader_survives_an_outage(
         backbone.send_note("paid", 2)
         await until(lambda: received == [1, 2])
         assert not reader.done()
+    # It stays until the recovery is over.
+    await until(reader.done)
     assert reader.cancelled()
     assert backbone.open_connections == 0
     assert "Broadcast connection lost" in caplog.text
