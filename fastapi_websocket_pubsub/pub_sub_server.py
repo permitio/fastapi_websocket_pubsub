@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 from fastapi_websocket_rpc import RpcChannel, RpcMethodsBase, WebsocketRPCEndpoint
 
 from fastapi_websocket_pubsub.event_broadcaster import EventBroadcaster
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 ChannelCallback = Callable[[RpcChannel], Awaitable[object]]
 ChannelErrorCallback = Callable[[RpcChannel, Exception], Awaitable[object]]
+TRY_AGAIN_LATER = 1013
 
 
 class PubSubEndpoint:
@@ -44,7 +45,8 @@ class PubSubEndpoint:
         delivery_limits: What a slow peer may leave unacknowledged. Configure the limits on the
             notifier instead when passing one.
         rpc_channel_get_remote_id: Request the peer's ID during RPC connection setup.
-        ignore_broadcaster_disconnected: Keep local clients connected if the reader stops.
+        ignore_broadcaster_disconnected: Keep local clients connected if the reader stops. When
+            False, they are closed with status 1013.
         endpoint: Preconfigured RPC endpoint with default methods or RpcEventServerMethods.
 
     Raises:
@@ -164,6 +166,10 @@ class PubSubEndpoint:
                 done, _ = await asyncio.wait(
                     [connection, reader], return_when=asyncio.FIRST_COMPLETED
                 )
+                if connection not in done:
+                    # The peer may have left at the same moment.
+                    with suppress(RuntimeError, WebSocketDisconnect):
+                        await websocket.close(TRY_AGAIN_LATER, "the server lost its broadcaster")
                 if reader in done:
                     await reader
             finally:

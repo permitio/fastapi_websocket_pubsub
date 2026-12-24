@@ -156,6 +156,19 @@ async def test_publications_freeze_in_a_gap_and_clients_resync_after_it(
     assert first.peer_notifier.delivered == 2
 
 
+async def test_clients_try_again_later_when_the_bridge_gave_up(app: "FastAPI", uri: str) -> None:
+    backbone = Backbone()
+    server = CustomServer(partial(backbone.bridge, max_retries=2))
+    serve(app, server)
+    async with open_peer(f"{uri}/acme/reader") as peer:
+        assert await peer.call("subscribe", topics=["acme:orders"]) is True
+        backbone.cut()
+        assert await peer.closed() == (1013, "the server lost its broadcaster")
+        async with asyncio.timeout(5):
+            await server.closed.get()
+    assert server.connections.active_connections == []
+
+
 def test_the_custom_server_uses_only_public_names() -> None:
     tree = ast.parse(Path(custom_server.__file__).read_text())
     attributes = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}

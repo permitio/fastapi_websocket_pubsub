@@ -110,6 +110,8 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - When a client disconnects, the endpoint calls `notifier.forget(subscriber_id, channel)`. A
   notifier subclass that overrides `unsubscribe` to track clients that left must override
   `forget` too.
+- With `ignore_broadcaster_disconnected=False`, clients are closed with status 1013 when the
+  broadcast reader ends. Before, the connection ended without a close frame.
 
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
