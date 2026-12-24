@@ -49,7 +49,7 @@ broadcaster, `permit-broadcaster` 0.3. Read
   `max_retries` to end the reader after that many failed attempts in a row.
 - Entering the bridge no longer raises when the broker is unreachable. It waits for the first
   attempt, at most `operation_timeout` seconds, and the reader keeps trying. A URL without a
-  backend or a missing driver still raises.
+  backend or a missing driver now raises when you create the `EventBroadcaster`.
 - `wait_until_done()` and the reader task no longer raise a driver error. They return after the
   reader gave up.
 - `BroadcasterAlreadyStarted` is gone from `fastapi_websocket_pubsub.event_broadcaster`. Nothing
@@ -124,7 +124,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
 - When a `retry_config` has a `stop` condition, the error of the last attempt ends the client.
   Version 1.0.1 started over.
 - The RPC library logs the reason of a failed attempt or an abnormal close as one warning.
-  The client logs the next wait at INFO, with the host and port of the server only.
+  The client logs each connection and the next wait at INFO, with the host and port of the
+  server only. A client started with `start_client` that ends for good logs an error.
 
 ## Client readiness and types
 
@@ -174,8 +175,8 @@ on one, publish through the other, and check that the subscriber receives the ex
 
 Keep the `fastapi_websocket_pubsub` import. Await readiness before publishing. A client callback
 accepts both `topic` and `data` keywords. The 1.0.1 client can unsubscribe while connected.
-Payload logs moved to debug level. Use a synthetic event in tests and avoid enabling debug logs
-on sensitive topics.
+A failed callback or hook is one error line with the type of its exception and the line of your
+code that raised it, without a traceback. Update alerts that match the messages of 1.0.1.
 
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
