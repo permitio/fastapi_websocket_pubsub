@@ -1,7 +1,7 @@
 # Brokers for the integration tests, which run on the host and connect over loopback.
 services:
   redis:
-    image: redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     ports:
       - "127.0.0.1:${PUBSUB_REDIS_PORT:-6379}:6379"
     healthcheck:
