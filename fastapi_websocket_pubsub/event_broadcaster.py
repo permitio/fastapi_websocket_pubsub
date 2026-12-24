@@ -117,7 +117,7 @@ class EventBroadcaster:
         self._broadcast_url = broadcast_url
         self._broadcast_type = broadcast_type or Broadcast
         self._channel = channel
-        self._id = str(gen_uid())
+        self._id = gen_uid()
         self._is_publish_only = is_publish_only
         self._max_retries = max_retries
         self._backoff_min = backoff_min
