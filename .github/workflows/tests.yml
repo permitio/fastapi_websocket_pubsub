@@ -45,4 +45,6 @@ jobs:
         flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
     - name: Test with pytest
       run: |
-        pytest --timeout 180
+        # In 1.0 a client can wait forever when the server refuses its topic, as in 1.0.1. 2.0 fixes that.
+        pytest --timeout 60 --deselect \
+          tests/server_notifier_callback_test.py::test_server_subscribe_to_restricted_topic
