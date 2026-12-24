@@ -750,13 +750,48 @@ async def test_topics_changed_while_connecting_reach_the_server(app: "FastAPI", 
         await received.wait()
 
 
+async def test_a_started_client_that_ends_for_good_logs_an_error(
+    uri: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = PubSubClient(retry_config=False)
+    client.start_client(uri)
+    with pytest.raises(WebSocketException):
+        await client.wait_until_done()
+    [record] = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert record.getMessage() == "The client stopped and does not connect again (InvalidStatus)"
+
+
+async def test_each_connection_is_logged(
+    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    Waits(monkeypatch)
+    caplog.set_level(logging.INFO, "fastapi_ws_rpc.pubsub.PubSubClient")
+    channels: asyncio.Queue[RpcChannel] = asyncio.Queue()
+    PubSubEndpoint(on_connect=[channels.put]).register_route(app)
+    async with PubSubClient(server_uri=f"{uri}{QUERY}") as client:
+        await client.wait_until_ready()
+        await (await channels.get()).socket.close()
+        await channels.get()
+        await client.wait_until_ready()
+        await asyncio.sleep(0.05)
+    server = urlsplit(uri).netloc
+    lines = [
+        record.getMessage() for record in caplog.records if record.name.endswith(".PubSubClient")
+    ]
+    assert lines == [
+        f"Connected to {server}",
+        f"Connecting to {server} again in 0.0s",
+        f"Connected to {server}",
+    ]
+
+
 async def test_waiting_for_a_client_that_failed_raises(app: "FastAPI", uri: str) -> None:
     client = PubSubClient(retry_config=False)
     client.start_client(uri)
-    with pytest.raises(PubSubClientInvalidStateException, match="failed"):
-        await client.wait_until_ready()
-    with pytest.raises(PubSubClientInvalidStateException, match="failed"):
-        await client.wait_until_ready()
+    for _ in range(2):
+        with pytest.raises(PubSubClientInvalidStateException, match="failed") as raised:
+            await client.wait_until_ready()
+        assert isinstance(raised.value.__cause__, WebSocketException)
     assert not client.is_ready()
     await client.disconnect()
     PubSubEndpoint().register_route(app)

@@ -139,7 +139,7 @@ class PubSubClient:
         self._disconnect_signal = asyncio.Event()
         # Set while the client is ready. The end of a run sets it and puts a new one in its place.
         self._ready_event = asyncio.Event()
-        self._failed = False
+        self._failure: Exception | None = None
         self._rpc_channel: RpcChannel | None = None
         self._running_callbacks: set[object] = set()
         self._opened_at: float | None = None
@@ -181,11 +181,11 @@ class PubSubClient:
     async def _wait_until_ready(self, ready: asyncio.Event) -> bool:
         # The connection can be lost again before this task runs.
         while not self.is_ready():
-            if not self._failed:
+            if self._failure is None:
                 await ready.wait()
-            if self._failed:
+            if self._failure is not None:
                 msg = "The client stopped because its connection failed"
-                raise PubSubClientInvalidStateException(msg)
+                raise PubSubClientInvalidStateException(msg) from self._failure
             if ready is not self._ready_event:
                 msg = "The client was stopped"
                 raise PubSubClientInvalidStateException(msg)
@@ -234,13 +234,13 @@ class PubSubClient:
         """
         if self._run_ended is not None:
             raise PubSubClientInvalidStateException(ALREADY_RUNNING)
-        self._failed = False
+        self._failure = None
         ended = self._run_ended = asyncio.get_running_loop().create_future()
         try:
             if not self._disconnect_signal.is_set():
                 await self._run_until_stopped(uri, wait_on_reader=wait_on_reader)
-        except Exception:
-            self._failed = True
+        except Exception as error:
+            self._failure = error
             raise
         finally:
             self._ready_event.set()
@@ -286,6 +286,7 @@ class PubSubClient:
             try:
                 async with client:
                     connected = True
+                    get_logger("PubSubClient").info(f"Connected to {server}")
                     if wait_on_reader:
                         await client.wait_on_reader()
                     else:
@@ -483,7 +484,7 @@ class PubSubClient:
         if scheduled or self._run_ended is not None:
             raise PubSubClientInvalidStateException(ALREADY_RUNNING)
         self._disconnect_signal = asyncio.Event()
-        self._failed = False
+        self._failure = None
         if loop is None:
             with suppress(RuntimeError):
                 loop = asyncio.get_running_loop()
@@ -492,8 +493,17 @@ class PubSubClient:
             asyncio.run(runner)
         elif loop.is_running():
             self._run_task = loop.create_task(runner)
+            self._run_task.add_done_callback(self._log_failure)
         else:
             loop.run_until_complete(runner)
+
+    @staticmethod
+    def _log_failure(task: asyncio.Task[None]) -> None:
+        # The application may not wait for the task.
+        if not task.cancelled() and (error := task.exception()) is not None:
+            get_logger("PubSubClient").error(
+                f"The client stopped and does not connect again ({type(error).__name__})"
+            )
 
     def start_client_async(
         self, server_uri: str, loop: asyncio.AbstractEventLoop | None = None
