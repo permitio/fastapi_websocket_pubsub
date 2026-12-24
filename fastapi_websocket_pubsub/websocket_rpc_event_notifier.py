@@ -168,6 +168,9 @@ class WebSocketRpcEventNotifier(EventNotifier):
         if remote:
             self._hand_over(remote, data)
         await super()._dispatch(local, data)
+        if not local:
+            # Nothing above waited. Code that publishes in a loop must let the peers be served.
+            await asyncio.sleep(0)
 
     def _hand_over(self, subscriptions: list[Subscription], data: object) -> None:
         """Queue one event for the peers, encoded once for all of them."""

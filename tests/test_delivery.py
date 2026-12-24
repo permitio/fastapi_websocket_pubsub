@@ -216,6 +216,16 @@ async def test_stuck_peer_gets_no_task_per_message() -> None:
     await peer.close()
 
 
+async def test_publishing_in_a_loop_lets_a_quick_peer_keep_up() -> None:
+    notifier = WebSocketRpcEventNotifier(DeliveryLimits(max_pending=100))
+    peer = await join(notifier)
+    for number in range(1000):
+        await notifier.notify("orders", number)
+    await drain()
+    assert not peer.isClosed()
+    assert [peer.received.get_nowait() for _ in range(1000)] == list(range(1000))
+
+
 async def test_slow_acknowledgements_reset_the_silence() -> None:
     """An old client acknowledges a burst one by one, for longer than the timeout in total."""
     notifier = WebSocketRpcEventNotifier(DeliveryLimits(reply_timeout=SHORT * 3))
@@ -479,7 +489,7 @@ async def test_peer_whose_close_hangs_is_still_unsubscribed(
         while notifier.topics_of(peer.id):
             await notifier.notify("orders", "dropped")
             await asyncio.sleep(0.01)
-    assert peer.sent == []
+    assert peer.sent == [0]
     assert len(warnings(caplog)) == 1
 
 
