@@ -516,9 +516,11 @@ async def refusing_server(status: HTTPStatus) -> "AsyncGenerator[tuple[str, list
 
 
 def warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
-    assert not any(record.exc_info for record in caplog.records)
+    """List the warnings of the client. The server of a test logs what it likes."""
+    records = [record for record in caplog.records if record.name != "websockets.server"]
+    assert not any(record.exc_info for record in records)
     assert "hunter2" not in caplog.text
-    return [record.message for record in caplog.records if record.levelno >= logging.WARNING]
+    return [record.message for record in records if record.levelno >= logging.WARNING]
 
 
 @pytest.mark.parametrize(
