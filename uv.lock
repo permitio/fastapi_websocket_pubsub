@@ -588,12 +588,12 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.135.0,<1" },
-    { name = "fastapi-websocket-rpc", git = "https://github.com/permitio/fastapi_websocket_rpc?branch=fix%2Fconnection-resilience" },
-    { name = "permit-broadcaster", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
-    { name = "permit-broadcaster", extras = ["kafka"], marker = "extra == 'kafka'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
-    { name = "permit-broadcaster", extras = ["postgres"], marker = "extra == 'postgres'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
-    { name = "permit-broadcaster", extras = ["redis"], marker = "extra == 'redis'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
-    { name = "permit-broadcaster", extras = ["redis", "postgres", "kafka"], marker = "extra == 'all'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
+    { name = "fastapi-websocket-rpc", specifier = ">=0.2.0,<0.3" },
+    { name = "permit-broadcaster", specifier = ">=0.3.0,<0.4" },
+    { name = "permit-broadcaster", extras = ["kafka"], marker = "extra == 'kafka'", specifier = ">=0.3.0,<0.4" },
+    { name = "permit-broadcaster", extras = ["postgres"], marker = "extra == 'postgres'", specifier = ">=0.3.0,<0.4" },
+    { name = "permit-broadcaster", extras = ["redis"], marker = "extra == 'redis'", specifier = ">=0.3.0,<0.4" },
+    { name = "permit-broadcaster", extras = ["redis", "postgres", "kafka"], marker = "extra == 'all'", specifier = ">=0.3.0,<0.4" },
     { name = "pydantic", marker = "python_full_version < '3.15'", specifier = ">=2.12.0,<3" },
     { name = "pydantic", marker = "python_full_version >= '3.15'", specifier = ">=2.14.0,<3" },
     { name = "typing-extensions", specifier = ">=4.15.0,<5" },
@@ -621,7 +621,7 @@ dev = [
 [[package]]
 name = "fastapi-websocket-rpc"
 version = "0.2.0"
-source = { git = "https://github.com/permitio/fastapi_websocket_rpc?branch=fix%2Fconnection-resilience#e0cb1500c464d8096dddd70a86e2c92cc2764cc6" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastapi" },
     { name = "pydantic" },
@@ -629,6 +629,10 @@ dependencies = [
     { name = "tenacity" },
     { name = "typing-extensions" },
     { name = "websockets" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/08/cb/d1708b42bc392820f8a28ba00269dfa06ebd372c07db09411cd7176aecea/fastapi_websocket_rpc-0.2.0.tar.gz", hash = "sha256:f731f92e29030cd7c0064db6b47879d1c2594283cd4642522ea1de6b0ca172ec", size = 34971, upload-time = "2026-12-24T21:29:26.498Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c6/e6/0775936b9b57e6e16dc3aa51b197f0dd8d387958b49fbb0e1c28b108ff46/fastapi_websocket_rpc-0.2.0-py3-none-any.whl", hash = "sha256:faa260e4c8c96a21853d6a4b3d2efd068539c9d19785b9cfabfa8942afdb6c50", size = 38674, upload-time = "2026-12-24T21:29:25.428Z" },
 ]
 
 [[package]]
@@ -821,9 +825,13 @@ wheels = [
 [[package]]
 name = "permit-broadcaster"
 version = "0.3.0"
-source = { git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience#55f026d9c3f93bfa14a6a138ecdf2554f01f42c2" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions", marker = "python_full_version < '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0d/81/819ec840c68b6bd72d8ff09ac54335a474ed00f7ba5de1d4539089ea4496/permit_broadcaster-0.3.0.tar.gz", hash = "sha256:b0df57e3409b9a845f24fdeed45b06ba87e43d10a1e41a6bc5ab07b6647455a3", size = 38608, upload-time = "2026-12-24T21:49:25.03Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6a/57/0d60131a8ec98b7583cd125b312fa78226ec266ec688aeb67136b09eb807/permit_broadcaster-0.3.0-py3-none-any.whl", hash = "sha256:0a400128a24aa9285c8f562de1cf653c42f79f16347ab76509b845db59b50cf7", size = 38204, upload-time = "2026-12-24T21:49:23.861Z" },
 ]
 
 [package.optional-dependencies]
