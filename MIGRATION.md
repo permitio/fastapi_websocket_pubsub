@@ -4,6 +4,10 @@ These changes apply when you move from 1.0 to 2.0. For a move from 0.x, read
 [the steps to 1.0](#migrating-from-0x-to-10) first.
 
 Clients and servers of 0.3, 1.0 and 2.0 work together, so you can update them one at a time.
+One call differs: a server before 1.0.1 cannot drop a single topic and never answers
+`await client.unsubscribe(...)`. A client of 2.0 waits 10 seconds, raises
+`RpcChannelClosedException` and connects again without the topic. It misses the events sent in
+that time. A client of 1.0.1 waits forever, so update such servers before you use this call.
 
 ## Requirements
 

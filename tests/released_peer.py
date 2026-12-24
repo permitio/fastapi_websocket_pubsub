@@ -184,12 +184,17 @@ async def later_topics(uri: str) -> object:
         first = await cast("Any", client.subscribe("orders", inbox.receive))
         await publish(publisher, "orders", 1)
         received = await inbox.take(1)
-        gone = await cast("Any", client.unsubscribe("orders"))
+        try:
+            gone = (await cast("Any", client.unsubscribe("orders"))).result
+        except RpcChannelClosedException:
+            gone = "closed"
+            async with asyncio.timeout(20):
+                await client.wait_until_ready()
         await publish(publisher, "orders", 2)
         again = await cast("Any", client.subscribe("orders", inbox.receive))
         await publish(publisher, "orders", 3)
         received += await inbox.take(1)
-        return [first.result, gone.result, again.result, received]
+        return [first.result, gone, again.result, received]
 
 
 async def keep_alive(uri: str) -> object:

@@ -812,6 +812,48 @@ async def test_topics_changed_while_connecting_reach_the_server(app: "FastAPI", 
         await received.wait()
 
 
+@pytest.mark.parametrize("connecting", [False, True])
+async def test_a_topic_leaves_a_server_that_cannot_unsubscribe(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, *, connecting: bool
+) -> None:
+    Waits(monkeypatch)
+    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.UNSUBSCRIBE_TIMEOUT", 0.1)
+    subscribed: asyncio.Queue[list[str]] = asyncio.Queue()
+    proceed = asyncio.Event()
+
+    async def answer(connection: "ServerConnection") -> None:
+        async for message in connection:
+            request = json.loads(message)["request"]
+            if request["method"] == "unsubscribe":
+                # A release without this method reads nothing more and leaves the socket open.
+                await connection.wait_closed()
+                return
+            if request["method"] == "subscribe":
+                subscribed.put_nowait(request["arguments"]["topics"])
+                await proceed.wait()
+            await connection.send(pong(request["call_id"]))
+
+    async with serve(answer, "127.0.0.1", 0) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        url = f"ws://127.0.0.1:{port}/pubsub"
+        async with (
+            asyncio.timeout(SOON),
+            PubSubClient(["a", "b"], ignore, server_uri=url) as client,
+        ):
+            assert await subscribed.get() == ["a", "b"]
+            if connecting:
+                await client.unsubscribe("a")
+                proceed.set()
+            else:
+                proceed.set()
+                await client.wait_until_ready()
+                with pytest.raises(RpcChannelClosedException):
+                    await client.unsubscribe("a")
+            assert await subscribed.get() == ["b"]
+            await client.wait_until_ready()
+    assert "unsubscribe" in warnings(caplog)[0]
+
+
 async def test_a_started_client_that_ends_for_good_logs_an_error(
     uri: str, caplog: pytest.LogCaptureFixture
 ) -> None:

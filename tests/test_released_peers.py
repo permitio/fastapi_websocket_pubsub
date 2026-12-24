@@ -132,6 +132,11 @@ def test_topics_added_and_removed_while_connected(latest_release: str) -> None:
     assert exchange(Pythons(CURRENT, latest_release), "later_topics") == expected
 
 
+def test_topic_leaves_a_server_without_unsubscribe(old_release: str) -> None:
+    expected = {"later_topics": [True, "closed", True, [["orders", 1], ["orders", 3]]]}
+    assert exchange(Pythons(old_release, CURRENT), "later_topics") == expected
+
+
 def test_released_server_refuses(released: str) -> None:
     results = exchange(Pythons(released, CURRENT), "refused_publish,refused_subscription")
     assert results == {

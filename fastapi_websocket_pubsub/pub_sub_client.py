@@ -39,6 +39,7 @@ SETTLED_SECONDS = 60
 MIN_WAIT_SECONDS = 0.1
 MAX_WAIT_SECONDS = 120
 MAX_REFUSAL_WAIT_SECONDS = 30
+UNSUBSCRIBE_TIMEOUT = 10
 POLICY_VIOLATION = 1008
 TRY_AGAIN_LATER = 1013
 ALREADY_RUNNING = "Client already running"
@@ -362,7 +363,7 @@ class PubSubClient:
                 subscribed.update(added)
             else:
                 removed = list(subscribed - self._callbacks.keys())
-                await channel.call("unsubscribe", {"topics": removed})
+                await self._unsubscribe_later(channel, removed)
                 subscribed.difference_update(removed)
         if channel.isClosed():
             msg = "The connection closed before the client was ready"
@@ -420,10 +421,13 @@ class PubSubClient:
     def unsubscribe(self, topic: "Topic") -> "Awaitable[RpcResponse[bool] | None]":
         """Remove a topic with all its callbacks, or every topic for ALL_TOPICS.
 
-        Await the result: a client that is ready tells the server only then.
+        Await the result: a client that is ready tells the server only then. A server before
+        1.0.1 cannot drop a topic and never answers. After 10 seconds without an answer the
+        client closes the connection, and connects again with the topics it still has.
 
         Returns:
             An awaitable for the reply of the server, or for None when there is nothing to tell.
+            It raises RpcChannelClosedException when the connection closes before the reply.
         """
         if topic == ALL_TOPICS:
             topics = list(self._callbacks)
@@ -433,11 +437,25 @@ class PubSubClient:
         else:
             return _Completed()
         if topics and self.is_ready() and self._rpc_channel is not None:
-            return cast(
-                "Awaitable[RpcResponse[bool]]",
-                self._rpc_channel.call("unsubscribe", {"topics": topics}),
-            )
+            return self._unsubscribe_later(self._rpc_channel, topics)
         return _Completed()
+
+    @staticmethod
+    async def _unsubscribe_later(channel: RpcChannel, topics: "list[Topic]") -> "RpcResponse[bool]":
+        args: dict[str, object] = {"topics": topics}
+        try:
+            answer = await channel.call("unsubscribe", args, timeout=UNSUBSCRIBE_TIMEOUT)
+        except TimeoutError as failure:
+            # A server before 1.0.1 has no such method. The call ends all its subscriptions of
+            # this client, without a reply and without a close.
+            get_logger("PubSubClient").warning(
+                f"The server did not answer unsubscribe in {UNSUBSCRIBE_TIMEOUT} seconds, as "
+                "releases before 1.0.1 do. Connecting again without the topics"
+            )
+            await channel.close()
+            msg = "The server did not answer unsubscribe, so the client closed the connection"
+            raise RpcChannelClosedException(msg) from failure
+        return cast("RpcResponse[bool]", answer)
 
     async def publish(
         self,
