@@ -125,5 +125,20 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - A connect callback is cancelled when its connection closes or when another connect callback
   fails. Handle `asyncio.CancelledError` in a `finally` block when it holds resources.
 
+### Client reconnection
+
+- The client retries every failed attempt, also a handshake refused with 401 or 403. Version
+  1.0.1 raised after a refused handshake. To get that error, and the retries of every other
+  failure, pass the configuration of the RPC client:
+  `PubSubClient(retry_config=WebSocketRpcClient.DEFAULT_RETRY_CONFIG)`.
+- The wait between attempts is random, up to 1 second at first, and up to twice as long after
+  each failure, 120 seconds at most. A connection that closes within 60 seconds counts as a
+  failure. In 1.0.1 the client connected again at once after a close.
+- After close code 1008 or 1013 the client always waits, 30 seconds at most.
+- When a `retry_config` has a `stop` condition, the error of the last attempt ends the client.
+  Version 1.0.1 started over.
+- The RPC library logs the reason of a failed attempt or an abnormal close as one warning.
+  The client logs the next wait at INFO, with the host and port of the server only.
+
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md

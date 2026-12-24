@@ -1,13 +1,14 @@
 import asyncio
+import random
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
+from urllib.parse import urlsplit
 
 from fastapi_websocket_rpc import RpcChannel, WebSocketRpcClient
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
-from websockets.exceptions import InvalidStatus, WebSocketException
 
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS
 from fastapi_websocket_pubsub.exceptions import PubSubClientInvalidStateException
@@ -26,6 +27,14 @@ logger = get_logger("PubSubClient")
 
 PubSubOnConnectCallback = Callable[["PubSubClient", RpcChannel], Awaitable[None]]
 DisconnectCallback = Callable[[RpcChannel], Awaitable[None]]
+
+# After a connection that lasted this long, the backoff starts again from its first wait.
+SETTLED_SECONDS = 60
+MIN_WAIT_SECONDS = 0.1
+MAX_WAIT_SECONDS = 120
+MAX_REFUSAL_WAIT_SECONDS = 30
+POLICY_VIOLATION = 1008
+TRY_AGAIN_LATER = 1013
 
 # The callbacks that the current task runs in, or was started by.
 _enclosing_callbacks: ContextVar[frozenset[object]] = ContextVar(
@@ -48,6 +57,35 @@ class _Completed:
         yield from ()
 
 
+class _Backoff:
+    """Decide how long the client waits before it connects again."""
+
+    def __init__(self) -> None:
+        self._failures = 0
+
+    def next_wait(self, lasted: float, close_code: int | None, *, closed: bool) -> float:
+        """Return the seconds to wait after a connection, or an attempt, that ended.
+
+        Args:
+            lasted: Seconds that the connection was open, 0 if it never was.
+            close_code: Code the connection closed with, if any.
+            closed: Whether a close ended it, and not another error.
+        """
+        refused = close_code in {POLICY_VIOLATION, TRY_AGAIN_LATER}
+        if lasted >= SETTLED_SECONDS:
+            self._failures = 0
+            if closed and not refused:
+                return 0
+        longest = min(2**self._failures, MAX_REFUSAL_WAIT_SECONDS if refused else MAX_WAIT_SECONDS)
+        self._failures += 1
+        return random.uniform(MIN_WAIT_SECONDS, longest)  # noqa: S311 - jitter, not cryptography.
+
+
+def _server_name(uri: str) -> str:
+    """Name the server in logs without the credentials, path and query of its URL."""
+    return urlsplit(uri).netloc.rpartition("@")[2]
+
+
 class PubSubClient:
     """Subscribe and publish over a reconnecting WebSocket RPC channel.
 
@@ -55,7 +93,9 @@ class PubSubClient:
         topics: Initial topics to subscribe to on every connection.
         callback: Async handler called with topic and data keyword arguments.
         methods_class: RPC methods factory, passed this client.
-        retry_config: Tenacity options used by the underlying RPC client.
+        retry_config: Tenacity options for the attempts to connect, whose last error ends the
+            client. False makes one attempt. By default every failure is retried, with a
+            random wait that grows up to 120 seconds.
         keep_alive: RPC ping interval in seconds, or zero to disable.
         on_connect: Hooks called with the client and channel after subscription.
         on_disconnect: Hooks called with the channel on disconnection.
@@ -89,6 +129,7 @@ class PubSubClient:
         self._ready_event = asyncio.Event()
         self._rpc_channel: RpcChannel | None = None
         self._running_callbacks: set[object] = set()
+        self._opened_at: float | None = None
         if topics is not None and topics:
             if callback is None:
                 msg = "Specify a callback for the initial subscription topics"
@@ -156,11 +197,14 @@ class PubSubClient:
             await asyncio.gather(connections, stopped, return_exceptions=True)
 
     async def _reconnect(self, uri: str, *, wait_on_reader: bool) -> None:
+        backoff = _Backoff()
+        server = _server_name(uri)
         while True:
             client = WebSocketRpcClient(
                 uri,
                 self._methods,
-                retry_config=self._retry_config,
+                # By default this loop retries, so that its backoff lasts across connections.
+                retry_config=False if self._retry_config is None else self._retry_config,
                 keep_alive=self._keep_alive,
                 on_connect=[self._primary_on_connect],
                 on_disconnect=[
@@ -169,20 +213,44 @@ class PubSubClient:
                 ],
                 **self._connect_kwargs,
             )
+            self._opened_at = None
+            connected = False
+            error: Exception | None = None
             try:
                 async with client:
+                    connected = True
                     if wait_on_reader:
                         await client.wait_on_reader()
                     else:
                         await self._disconnect_signal.wait()
-            except InvalidStatus:
-                raise
-            except (OSError, WebSocketException, RpcChannelClosedException) as exc:
-                if self._retry_config is False:
+            except Exception as failure:
+                gave_up = self._retry_config is not None and not connected
+                if gave_up or self._retry_config is False:
                     raise
-                logger.info("Reconnecting after %s", type(exc).__name__)
+                error = failure
+            closed = error is None or isinstance(error, RpcChannelClosedException)
+            wait = backoff.next_wait(self._lasted(), self._close_code(client), closed=closed)
+            # The RPC client has logged the reason. Format the text here, because Loguru, which
+            # that library can log through, does not fill in %s arguments.
+            message = f"Connecting to {server} again in {wait:.1f}s"
+            logger.info(message)
+            await asyncio.sleep(wait)
+
+    def _lasted(self) -> float:
+        """Return for how many seconds the last connection was open."""
+        if self._opened_at is None:
+            return 0
+        return asyncio.get_running_loop().time() - self._opened_at
+
+    @staticmethod
+    def _close_code(client: WebSocketRpcClient) -> int | None:
+        try:
+            return client.channel.close_code
+        except RuntimeError:  # The handshake failed.
+            return None
 
     async def _primary_on_connect(self, channel: RpcChannel) -> None:
+        self._opened_at = asyncio.get_running_loop().time()
         self._rpc_channel = channel
         if self._callbacks:
             await channel.call("subscribe", {"topics": list(self._callbacks)})
@@ -271,7 +339,8 @@ class PubSubClient:
         )
         for result in results:
             if isinstance(result, Exception):
-                logger.warning("Topic callback failed (%s)", type(result).__name__)
+                message = f"A topic callback failed ({type(result).__name__})"
+                logger.warning(message)
 
     def start_client(
         self,

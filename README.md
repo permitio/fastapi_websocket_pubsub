@@ -113,6 +113,26 @@ to receive another event. Use Ctrl+C to stop the server.
 | Kafka | `uv pip install 'fastapi-websocket-pubsub[kafka]'` |
 | All three | `uv pip install 'fastapi-websocket-pubsub[all]'` |
 
+## Keep a client connected
+
+The following behavior describes the current checkout. `client.start_client(uri)`, or entering
+the client's context, starts a task that connects, subscribes to the client's topics and connects
+again whenever the connection ends.
+
+- **Failures.** The client retries every failure, including a refused handshake. It waits a random
+  time of up to 1 second, then up to twice as long after each failure, with a limit of 120 seconds.
+  When the server closes with 1008 (refused) or 1013 (try again later), the limit is 30 seconds.
+  A connection that lasted 60 seconds resets the wait. After it, a normal close reconnects at once.
+- **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to
+  connect. The error of the last attempt ends the client, and `await client.wait_until_done()`
+  raises it. `retry_config=False` makes one attempt.
+- **Stopping.** `await client.disconnect()` stops the client in any phase. You can call it twice,
+  after a failure and inside a callback. Cancelling the task that runs `client.run(uri)`
+  stops the client too.
+- **Connect callbacks.** The client is ready once the server accepts its topics. Then the
+  `on_connect` callbacks run. The client cancels them if the connection closes, and connects
+  again if one of them raises an exception.
+
 ## Configure a server from source
 
 The following APIs describe the current checkout. See [Contributing][contributing] for setup.
@@ -256,6 +276,7 @@ Report vulnerabilities [privately][security]. This project uses the [MIT license
 [uv]: https://docs.astral.sh/uv/
 [examples]: https://github.com/permitio/fastapi_websocket_pubsub/tree/master/examples
 [tests]: https://github.com/permitio/fastapi_websocket_pubsub/tree/master/tests
+[tenacity]: https://tenacity.readthedocs.io/
 [rpc]: https://github.com/permitio/fastapi_websocket_rpc
 [contributing]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/CONTRIBUTING.md
 [changes]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/CHANGELOG.md
