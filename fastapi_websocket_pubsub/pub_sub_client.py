@@ -26,8 +26,6 @@ if TYPE_CHECKING:
 
     from fastapi_websocket_pubsub.event_notifier import Topic, TopicList
 
-logger = get_logger("PubSubClient")
-
 # Called with the client and the channel.
 PubSubOnConnectCallback = Callable[..., Awaitable[None]]
 # Called with the channel.
@@ -259,10 +257,8 @@ class PubSubClient:
                 error = failure
             closed = error is None or isinstance(error, RpcChannelClosedException)
             wait = backoff.next_wait(self._lasted(), self._close_code(client), closed=closed)
-            # The RPC client has logged the reason. Format the text here, because Loguru, which
-            # that library can log through, does not fill in %s arguments.
-            message = f"Connecting to {server} again in {wait:.1f}s"
-            logger.info(message)
+            # The RPC client has logged the reason.
+            get_logger("PubSubClient").info(f"Connecting to {server} again in {wait:.1f}s")
             await asyncio.sleep(wait)
 
     def _lasted(self) -> float:
@@ -380,8 +376,9 @@ class PubSubClient:
         )
         for result in results:
             if isinstance(result, Exception):
-                message = f"A topic callback failed ({type(result).__name__})"
-                logger.warning(message)
+                get_logger("PubSubClient").warning(
+                    f"A topic callback failed ({type(result).__name__})"
+                )
 
     def start_client(
         self,

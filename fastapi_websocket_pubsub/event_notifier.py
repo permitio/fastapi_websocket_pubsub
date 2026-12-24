@@ -8,8 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from fastapi_websocket_pubsub.logger import get_logger
 
-logger = get_logger("EventNotifier")
-
 ALL_TOPICS = "__EventNotifier_ALL_TOPICS__"
 SubscriberId = str
 SubscriptionId = str
@@ -86,7 +84,9 @@ class EventNotifier:
         except RpcRefusedError:
             raise
         except Exception as exc:  # noqa: BLE001 - application permission checks may raise.
-            logger.warning("Channel restriction denied a call (%s)", type(exc).__name__)
+            get_logger("EventNotifier").warning(
+                f"Channel restriction denied a call ({type(exc).__name__})"
+            )
             reason = "the server refused these topics"
             raise RpcRefusedError(reason) from None
 
@@ -171,7 +171,9 @@ class EventNotifier:
         self._release(subscriber_id, known)
         skipped = len(set(names)) - len(known)
         if skipped:
-            logger.debug("Subscriber %s does not hold %d of the topics", subscriber_id, skipped)
+            get_logger("EventNotifier").debug(
+                f"Subscriber {subscriber_id} does not hold {skipped} of the topics"
+            )
         await self.trigger_events(self._on_unsubscribe_events, subscriber_id, names)
 
     async def forget(self, subscriber_id: SubscriberId, channel: RpcChannel | None = None) -> None:
@@ -243,11 +245,8 @@ class EventNotifier:
         try:
             await self.deliver(subscription, data)
         except Exception as exc:  # noqa: BLE001 - arbitrary callback errors must be isolated.
-            logger.warning(
-                "Subscriber %s callback for %s failed (%s)",
-                subscriber_id,
-                topic,
-                type(exc).__name__,
+            get_logger("EventNotifier").warning(
+                f"Subscriber {subscriber_id} callback for {topic} failed ({type(exc).__name__})"
             )
 
     async def notify(

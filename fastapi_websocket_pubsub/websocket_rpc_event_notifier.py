@@ -12,8 +12,6 @@ from typing_extensions import override
 from fastapi_websocket_pubsub.event_notifier import EventNotifier, SubscriberId, Subscription
 from fastapi_websocket_pubsub.logger import get_logger
 
-logger = get_logger("EventNotifier")
-
 # Enough to keep a distant peer busy, and a fixed number of tasks for one that is stuck.
 MAX_IN_FLIGHT = 32
 # A peer that stopped reading can also block the close frame.
@@ -139,7 +137,9 @@ class WebSocketRpcEventNotifier(EventNotifier):
         try:
             encoded = EVENT_DATA.dump_json(data)
         except Exception as exc:  # noqa: BLE001 - serializers of application types may raise.
-            logger.warning("Event data cannot be sent to peers (%s)", type(exc).__name__)
+            get_logger("EventNotifier").warning(
+                f"Event data cannot be sent to peers ({type(exc).__name__})"
+            )
             return
         # The caller may change its object while the event waits in a queue.
         snapshot = from_json(encoded)
@@ -190,10 +190,14 @@ class WebSocketRpcEventNotifier(EventNotifier):
             if peer.closing:
                 return
             if peer.channel.isClosed() or isinstance(exc, RpcChannelClosedException):
-                logger.debug("Peer %s left with messages pending", peer.channel.id)
+                get_logger("EventNotifier").debug(
+                    f"Peer {peer.channel.id} left with messages pending"
+                )
                 self._close(peer, "the connection was lost")
                 return
-            logger.warning("Delivery to peer %s failed (%s)", peer.channel.id, type(exc).__name__)
+            get_logger("EventNotifier").warning(
+                f"Delivery to peer {peer.channel.id} failed ({type(exc).__name__})"
+            )
             self._settle(peer, message)
         else:
             peer.silent_since = asyncio.get_running_loop().time()
@@ -238,13 +242,9 @@ class WebSocketRpcEventNotifier(EventNotifier):
         if peer.closing:
             return
         pending = self.pending(peer.channel)
-        logger.warning(
-            "Closing peer %s: %s (%d messages and %d bytes pending, silent for %.1f seconds)",
-            peer.channel.id,
-            reason,
-            pending.messages,
-            pending.size,
-            pending.silent_seconds,
+        get_logger("EventNotifier").warning(
+            f"Closing peer {peer.channel.id}: {reason} ({pending.messages} messages and "
+            f"{pending.size} bytes pending, silent for {pending.silent_seconds:.1f} seconds)"
         )
         self._close(peer, reason)
 
@@ -266,14 +266,16 @@ class WebSocketRpcEventNotifier(EventNotifier):
             async with asyncio.timeout(CLOSE_TIMEOUT):
                 await peer.channel.close(TRY_AGAIN_LATER, reason)
         except Exception as exc:  # noqa: BLE001 - the peer is unsubscribed either way.
-            logger.debug("Closing peer %s failed (%s)", peer.channel.id, type(exc).__name__)
+            get_logger("EventNotifier").debug(
+                f"Closing peer {peer.channel.id} failed ({type(exc).__name__})"
+            )
         # The endpoint does this when its connection ends, which a failed close may delay.
         try:
             for subscriber_id in peer.subscribers:
                 if self.topics_of(subscriber_id):
                     await self.forget(subscriber_id, peer.channel)
         except Exception as exc:  # noqa: BLE001 - unsubscribe hooks may raise anything.
-            logger.warning("Unsubscribe hook failed (%s)", type(exc).__name__)
+            get_logger("EventNotifier").warning(f"Unsubscribe hook failed ({type(exc).__name__})")
         finally:
             self._drop_record(peer)
 

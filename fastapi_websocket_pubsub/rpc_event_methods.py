@@ -18,8 +18,6 @@ if TYPE_CHECKING:
     )
     from fastapi_websocket_pubsub.pub_sub_client import PubSubClient
 
-logger = get_logger("PubSubServer")
-
 # Publications with sync=False that one peer may have running at once.
 MAX_BACKGROUND_PUBLICATIONS = 100
 
@@ -154,7 +152,9 @@ class RpcEventServerMethods(RpcMethodsBase):
         self._publications.discard(task)
         self._publication_slots.release()
         if not task.cancelled() and (error := task.exception()) is not None:
-            logger.warning("Background publication failed (%s)", type(error).__name__)
+            get_logger("PubSubServer").warning(
+                f"Background publication failed ({type(error).__name__})"
+            )
 
     async def ping(self) -> str:
         """Confirm this client can reach the event service."""

@@ -17,8 +17,6 @@ if TYPE_CHECKING:
 
     from fastapi_websocket_pubsub.event_notifier import TopicList
 
-logger = get_logger("EventBroadcaster")
-
 # What the drivers raise for a lost connection, besides OSError. The drivers are optional.
 _TRANSPORT_ERRORS = {
     "aiokafka.errors": ("KafkaTimeoutError",),
@@ -154,16 +152,16 @@ class BroadcastOutbox:
                     self._queue.appendleft(outgoing)
                     self._queued_bytes += outgoing.size
                     raise
-                logger.warning(
-                    "The broker refused a broadcast on %s of %d bytes (%s). Dropped",
-                    outgoing.topics,
-                    outgoing.size,
-                    type(exc).__name__,
+                get_logger("EventBroadcaster").warning(
+                    f"The broker refused a broadcast on {outgoing.topics} of {outgoing.size} "
+                    f"bytes ({type(exc).__name__}). Dropped"
                 )
             outgoing.settled.set()
         # No await since the queue was seen empty, so nothing was held behind it meanwhile.
         if self._holding:
-            logger.info("Sent %d held broadcasts, dropped %d", sent, self._dropped)
+            get_logger("EventBroadcaster").info(
+                f"Sent {sent} held broadcasts, dropped {self._dropped}"
+            )
         self._end_episode()
 
     def _hold_all(self, error: Exception) -> None:
@@ -173,11 +171,9 @@ class BroadcastOutbox:
         for outgoing in waiting:
             self._hold(outgoing)
         self._failures += 1
-        logger.warning(
-            "Broadcasting failed (%s). Holding %d broadcasts, dropped %d",
-            type(error).__name__,
-            len(self._queue),
-            self._dropped,
+        get_logger("EventBroadcaster").warning(
+            f"Broadcasting failed ({type(error).__name__}). "
+            f"Holding {len(self._queue)} broadcasts, dropped {self._dropped}"
         )
         if self._queue:
             self._holding = True
@@ -199,7 +195,9 @@ class BroadcastOutbox:
                 dropped += 1
             self._append(outgoing)
         if dropped and self._holding and not self._dropped:
-            logger.warning("Dropping broadcasts that do not fit in the buffer, oldest first")
+            get_logger("EventBroadcaster").warning(
+                "Dropping broadcasts that do not fit in the buffer, oldest first"
+            )
         self._dropped += dropped
 
     def _append(self, outgoing: _Outgoing) -> None:

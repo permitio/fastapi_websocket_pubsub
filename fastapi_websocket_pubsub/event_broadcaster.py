@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
     from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 
-logger = get_logger("EventBroadcaster")
 NotifierId = str
 HookCallback = Callable[[], Awaitable[None]]
 Hooks = dict[object, HookCallback]
@@ -241,7 +240,9 @@ class EventBroadcaster:
             try:
                 await hook()
             except Exception as exc:  # noqa: BLE001 - one failing hook must not stop the others.
-                logger.warning("Broadcaster hook failed (%s)", type(exc).__name__)
+                get_logger("EventBroadcaster").warning(
+                    f"Broadcaster hook failed ({type(exc).__name__})"
+                )
 
     def _spawn(self, coroutine: "Coroutine[object, object, None]") -> asyncio.Task[None]:
         task = asyncio.create_task(coroutine)
@@ -282,7 +283,9 @@ class EventBroadcaster:
         try:
             await self.notifier.notify(note.topics, note.data, notifier_id=self._id)
         except Exception as exc:  # noqa: BLE001 - a notifier subclass may raise anything.
-            logger.warning("Delivering a broadcast failed (%s)", type(exc).__name__)
+            get_logger("EventBroadcaster").warning(
+                f"Delivering a broadcast failed ({type(exc).__name__})"
+            )
 
     def _reader_is_running(self) -> bool:
         return self._subscription_task is not None and not self._subscription_task.done()
@@ -413,7 +416,9 @@ class EventBroadcaster:
                 failures = 0 if await self._read_session(attempted) else failures + 1
                 attempted.set()
                 if self._max_retries and failures >= self._max_retries:
-                    logger.error("Broadcast reader gave up after %d failed attempts", failures)
+                    get_logger("EventBroadcaster").error(
+                        f"Broadcast reader gave up after {failures} failed attempts"
+                    )
                     await self._run_hooks(self._give_up_hooks)
                     return
                 await asyncio.sleep(self._backoff(failures))
@@ -457,7 +462,9 @@ class EventBroadcaster:
         except Exception as exc:  # noqa: BLE001 - every failure is a failed attempt.
             if subscribed_at is None:
                 # Never include the URL, user info or raw driver exception in logs.
-                logger.warning("Broadcast connection failed (%s)", type(exc).__name__)
+                get_logger("EventBroadcaster").warning(
+                    f"Broadcast connection failed ({type(exc).__name__})"
+                )
         if subscribed_at is None:
             return False
         return received or loop.time() - subscribed_at >= max(
@@ -469,12 +476,12 @@ class EventBroadcaster:
         self._connected = True
         self._gap_open = False
         self._settled_at = asyncio.get_running_loop().time() + self._settle_seconds
-        logger.info("Broadcast reader subscribed")
+        get_logger("EventBroadcaster").info("Broadcast reader subscribed")
         if (self._resync_due or self._outbox.is_holding) and self._recovery is None:
             self._recovery = self._spawn(self._recover())
 
     def _note_lost(self, cause: str) -> None:
-        logger.warning("Broadcast connection lost (%s). Reconnecting", cause)
+        get_logger("EventBroadcaster").warning(f"Broadcast connection lost ({cause}). Reconnecting")
         self._connected = False
         self._gap_open = True
         self._gap_count += 1
@@ -508,14 +515,16 @@ class EventBroadcaster:
         try:
             note = BroadcastNotification.model_validate_json(message)
         except ValidationError:
-            logger.warning("Discarding an invalid broadcast notification")
+            get_logger("EventBroadcaster").warning("Discarding an invalid broadcast notification")
             return
         if note.notifier_id == self._id:
             return
         try:
             await self.receive_broadcast(note)
         except Exception as exc:  # noqa: BLE001 - the reader outlives a failing override.
-            logger.warning("Receiving a broadcast failed (%s)", type(exc).__name__)
+            get_logger("EventBroadcaster").warning(
+                f"Receiving a broadcast failed ({type(exc).__name__})"
+            )
 
     @asynccontextmanager
     async def _connection(self) -> "AsyncGenerator[Broadcast]":
@@ -530,7 +539,9 @@ class EventBroadcaster:
                 async with asyncio.timeout(self._operation_timeout):
                     await channel.disconnect()
             except Exception as exc:  # noqa: BLE001 - a dead connection may fail to close.
-                logger.debug("Closing a broadcast connection failed (%s)", type(exc).__name__)
+                get_logger("EventBroadcaster").debug(
+                    f"Closing a broadcast connection failed ({type(exc).__name__})"
+                )
 
     def _backoff(self, failures: int) -> float:
         # The cap on the exponent keeps the float finite after days of failures.

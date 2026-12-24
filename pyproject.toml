@@ -100,6 +100,7 @@ ignore = [
     "CPY001",  # The distribution ships LICENSE.
     "TRY003",  # Exception messages describe the failing operation.
     "D100", "D104", "D105", "D107",  # Document classes and public methods.
+    "G004",  # Loguru, which the RPC library can log through, does not fill in %s arguments.
     "PLR0913",  # Keyword-only options do not count towards the positional limit.
 ]
 
