@@ -274,6 +274,32 @@ async def test_restrictions_can_be_checked_without_a_call() -> None:
     assert checked == [(["orders"], channel), (["orders", "private"], channel)]
 
 
+async def test_restriction_can_take_topics_out_of_a_call() -> None:
+    notifier = EventNotifier()
+    received: list[str] = []
+    seen: list[list[str]] = []
+
+    async def receive(subscription: Subscription, _data: object) -> None:
+        received.append(subscription.topic)
+
+    async def drop_private(topics: list[str], _channel: RpcChannel) -> None:
+        topics.remove("private")
+
+    async def observe(topics: list[str], _channel: RpcChannel) -> None:
+        seen.append(topics.copy())
+
+    notifier.add_channel_restriction(drop_private)
+    notifier.add_channel_restriction(observe)
+    topics = ["orders", "private"]
+    await notifier.subscribe("peer", topics, receive, rpc_channel())
+    assert notifier.topics_of("peer") == {"orders"}
+    await notifier.subscribe("local", "private", receive)
+    await notifier.notify(topics, channel=rpc_channel())
+    assert received == ["orders"]
+    assert seen == [["orders"], ["orders"]]
+    assert topics == ["orders", "private"]
+
+
 async def test_restriction_gives_its_own_reason(caplog: pytest.LogCaptureFixture) -> None:
     notifier = EventNotifier()
     refusal = RpcRefusedError("the token does not cover these topics", 4001)

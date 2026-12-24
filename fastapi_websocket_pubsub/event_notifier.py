@@ -62,6 +62,7 @@ class EventNotifier:
     def add_channel_restriction(self, restriction_callback: ChannelRestriction) -> None:
         """Register a check that can deny a subscription or publication by raising.
 
+        It may also take topics out of the list it gets, and the call goes on without them.
         The reason of an RpcRefusedError reaches the peer. Any other exception denies the call
         with a generic reason.
         """
@@ -71,13 +72,14 @@ class EventNotifier:
         """Run every channel restriction on the topics, as subscribe and notify do.
 
         Args:
-            topics: The topics the peer names in its call.
+            topics: The topics the peer names in its call. A restriction that takes some out of
+                this list lets the call go on without them.
             channel: The connection of that peer.
 
         Raises:
             RpcRefusedError: A restriction denied the call.
         """
-        names = [topics] if isinstance(topics, str) else list(topics)
+        names = [topics] if isinstance(topics, str) else topics
         try:
             for restriction in self._channel_restrictions:
                 await restriction(names, channel)
