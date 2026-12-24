@@ -48,6 +48,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
   backend or a missing driver still raises.
 - `wait_until_done()` and the reader task no longer raise a driver error. They return after the
   reader gave up.
+- `BroadcasterAlreadyStarted` is gone from `fastapi_websocket_pubsub.event_broadcaster`. Nothing
+  raised it. Starting a reader twice returns the running one.
 - Messages from other servers are missed during an outage. Register `on_reconnect` to bring
   subscribers up to date after it. `on_disconnect` and `on_give_up` report the other changes.
 - Broadcasts that could not be sent are held in memory, up to `buffer_size` messages and

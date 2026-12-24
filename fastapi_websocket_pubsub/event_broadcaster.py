@@ -37,10 +37,6 @@ class EventBroadcasterException(Exception):  # noqa: N818 - public API name
     """The broadcaster could not complete a lifecycle operation."""
 
 
-class BroadcasterAlreadyStarted(EventBroadcasterException):
-    """A second reader was requested while one was already active."""
-
-
 class EventBroadcasterContextManager:
     """Acquire only the listening and sharing resources needed by this caller."""
 
