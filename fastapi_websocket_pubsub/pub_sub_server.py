@@ -9,6 +9,7 @@ from fastapi_websocket_rpc import RpcChannel, RpcMethodsBase, WebsocketRPCEndpoi
 from fastapi_websocket_pubsub.event_broadcaster import EventBroadcaster
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
+    CLOSE_TIMEOUT,
     TRY_AGAIN_LATER,
     WebSocketRpcEventNotifier,
 )
@@ -181,15 +182,15 @@ class PubSubEndpoint:
                 return
             connection = asyncio.create_task(self.endpoint.main_loop(websocket, **kwargs))
             try:
-                done, _ = await asyncio.wait(
-                    [connection, reader], return_when=asyncio.FIRST_COMPLETED
-                )
-                if connection not in done:
-                    # The peer may have left at the same moment.
-                    with suppress(RuntimeError, WebSocketDisconnect):
-                        await websocket.close(TRY_AGAIN_LATER, "the server lost its broadcaster")
-                if reader in done:
-                    await reader
+                await asyncio.wait([connection, reader], return_when=asyncio.FIRST_COMPLETED)
+                if not connection.done():
+                    # The peer may have left at the same moment. One that stopped reading can also
+                    # block the close frame.
+                    with suppress(RuntimeError, WebSocketDisconnect, TimeoutError):
+                        async with asyncio.timeout(CLOSE_TIMEOUT):
+                            await websocket.close(
+                                TRY_AGAIN_LATER, "the server lost its broadcaster"
+                            )
             finally:
                 # Only this connection belongs to us. Other clients may share the reader.
                 connection.cancel()

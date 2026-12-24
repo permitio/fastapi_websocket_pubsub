@@ -2,6 +2,7 @@ import asyncio
 import itertools
 import random
 import re
+import secrets
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -12,6 +13,7 @@ import pytest
 import redis.exceptions
 from broadcaster import Broadcast, Event
 from typing_extensions import override
+from wire_peer import open_peer
 
 from fastapi_websocket_pubsub import (
     ALL_TOPICS,
@@ -1297,3 +1299,41 @@ async def test_a_new_listener_does_not_wait_for_the_last_reader_to_close(
     assert bridge.listening_broadcast_channel is not None
     await bridge.close()
     assert backbone.open_connections == 0
+
+
+@pytest.mark.parametrize("reads", [True, False])
+async def test_connections_end_with_the_reader(
+    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch, *, reads: bool
+) -> None:
+    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_server.CLOSE_TIMEOUT", 0.1)
+    backbone = Backbone()
+    bridge = make_bridge(backbone, max_retries=1, notifier=WebSocketRpcEventNotifier())
+    ended = asyncio.Event()
+
+    async def on_disconnect(_channel: "RpcChannel") -> None:
+        ended.set()
+
+    endpoint = PubSubEndpoint(
+        broadcaster=bridge, on_disconnect=[on_disconnect], ignore_broadcaster_disconnected=False
+    )
+    endpoint.register_route(app)
+    async with open_peer(uri) as peer:
+        assert await peer.call("subscribe", topics=["orders"]) is True
+        if not reads:
+            peer.socket.transport.pause_reading()
+            for _ in range(20):
+                # Random, so that compression does not make it fit in the buffers of the sockets.
+                await bridge.receive_broadcast(
+                    BroadcastNotification(
+                        notifier_id="other", topics=["orders"], data=secrets.token_hex(500_000)
+                    )
+                )
+            await asyncio.sleep(0.1)
+        backbone.cut()
+        if reads:
+            assert await peer.closed() == (1013, "the server lost its broadcaster")
+        async with asyncio.timeout(3):
+            await ended.wait()
+        if not reads:
+            peer.socket.transport.abort()
+    await until(lambda: bridge.get_reader_task() is None)
