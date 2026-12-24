@@ -31,10 +31,18 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
-          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
-          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
-          python-version: '3.13.18'
+          # uv 0.13.17 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          python-version: '3.14.10'
           enable-cache: false
+      # A published release cannot be replaced, so master must be ready before one is made.
+      - name: Require released dependencies outside pull requests
+        if: github.event_name != 'pull_request'
+        run: |
+          if grep 'source = { git = ' uv.lock; then
+            echo '::error::uv.lock takes a package from Git. Lock its released version.'
+            exit 1
+          fi
       - name: Require a stable release of a merged commit
         if: github.event_name == 'release'
         env:
@@ -96,7 +104,7 @@ jobs:
         python: ['3.11', '3.12', '3.13', '3.14', '3.15']
         resolution: [lowest-direct, highest]
         include:
-          - python: '3.13.18'
+          - python: '3.14.10'
             resolution: locked
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,8 +115,8 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
-          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
-          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
+          # uv 0.13.17 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
           python-version: ${{ matrix.python }}
           activate-environment: true
           enable-cache: false
@@ -135,15 +143,43 @@ jobs:
           if not tests or any(case.find("skipped") is not None for case in tests):
               raise SystemExit("Expected a nonempty test suite with no skips")
           PY
+      - name: Exchange messages with released packages
+        if: matrix.resolution == 'locked'
+        run: uv run --locked --all-extras pytest -q --no-cov -m wire_compat
       - name: Check changed statements and report public API changes
         if: github.event_name == 'pull_request' && matrix.resolution == 'locked'
         run: |
           python -m coverage json -o "$RUNNER_TEMP/coverage.json"
           python .github/scripts/check-coverage.py "$RUNNER_TEMP/coverage.json"
 
+  integration:
+    name: Integration tests with Postgres and Redis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          require-checksums: true
+          # uv 0.13.17 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          python-version: '3.14.10'
+          enable-cache: false
+      - run: uv sync --locked --all-extras
+      - name: Start Postgres and Redis
+        id: services
+        run: docker compose up --wait --wait-timeout 120
+      - run: uv run --locked --all-extras pytest -q --no-cov -m integration
+      - name: Shut down the test services
+        if: always() && steps.services.outcome != 'skipped'
+        run: docker compose down --volumes
+
   build:
     name: Build and install the distributions
-    needs: [check, test]
+    needs: [check, test, integration]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -158,9 +194,9 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
-          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
-          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
-          python-version: '3.13.18'
+          # uv 0.13.17 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          python-version: '3.14.10'
           enable-cache: false
       - name: Build from clean source and check contents
         run: |

@@ -32,6 +32,28 @@ uv build --no-sources
 uv run --locked --all-extras prek run --all-files
 ```
 
+After a change to what clients, servers or a broker exchange, also run the tests with released
+packages. They install releases from PyPI in environments of their own and run them as the
+server and as the client.
+
+```sh
+uv run --locked --all-extras pytest -q --no-cov -m wire_compat
+```
+
+The tests with the marker `integration` share events between two servers through a real Postgres
+and Redis. They need Docker Compose, and CI runs them too.
+
+```sh
+docker compose up --wait
+uv run --locked --all-extras pytest -q --no-cov -m integration
+docker compose down --volumes
+```
+
+If a port is taken, set another one and the URL that goes with it before you start the services:
+`PUBSUB_REDIS_PORT=16379` with `PUBSUB_REDIS_URL=redis://127.0.0.1:16379`, or
+`PUBSUB_POSTGRES_PORT=15432` with
+`PUBSUB_POSTGRES_URL=postgres://postgres:postgres@127.0.0.1:15432/pubsub`.
+
 The tests report branch coverage. CI also tests the lowest direct and highest compatible
 dependency versions and checks that the built wheel imports in a clean environment.
 To try the examples, run the following commands in separate terminals in order. Wait for
@@ -76,17 +98,22 @@ Pull requests and merges run checks. Only publishing a stable GitHub release can
 
 1. Configure PyPI Trusted Publishing for `permitio/fastapi_websocket_pubsub`, workflow
    `release.yml`, and the protected GitHub environment `pypi`. Require reviewer approval
-   on that environment. The publish job uses OpenID Connect.
+   on that environment. The publish job uses OpenID Connect. Check the publisher on PyPI before
+   the first release, because no other step tests it.
 2. In a dedicated release change, check [PyPI history][history], select an unused higher
    version and update the manifest, lockfile and changelog together. The old workflow rewrote
    versions at build time, so older source metadata can differ from published versions.
-3. After review, publish the GitHub release for a commit merged into `master` with a tag
-   matching the committed version, either `X.Y.Z` or `vX.Y.Z`. The workflow validates the tag,
-   tests, builds and records checksums before requesting approval.
+3. After review and merge, wait until CI passes on `master`. A published release and its tag
+   cannot be replaced. Then publish the GitHub release for that commit with a tag matching the
+   committed version, either `X.Y.Z` or `vX.Y.Z`. The workflow validates the tag, tests, builds
+   and records checksums before requesting approval.
 4. Review the candidate before approving. The publisher checks those files, attests the
    distributions and their dependency inventory, and sends the same files to PyPI.
    A separate job verifies attestations and compares downloaded bytes against the originals.
    If publication or verification fails, inspect PyPI and the workflow before any retry.
+5. If the commit is good, correct the cause and re-run the failed jobs. If the fix needs a new
+   commit, release it as the next version. While PyPI has no file of the version, the other form
+   of the tag (`vX.Y.Z` instead of `X.Y.Z`) can publish it from the new commit.
 
 For builds made by this workflow, place the downloaded wheel or source archive in `dist/`.
 Use the GitHub CLI on each file to verify its provenance and CycloneDX inventory.

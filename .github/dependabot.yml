@@ -2,7 +2,10 @@ version: 2
 updates:
   - package-ecosystem: uv
     directory: /
-    versioning-strategy: increase
+    # Applications share these ranges: a new version must not raise their lower bounds.
+    # GitHub does not pass this to the uv updater yet (dependabot/dependabot-core#16112).
+    # Until then, undo a raised lower bound in the pull request.
+    versioning-strategy: increase-if-necessary
     schedule: { interval: weekly, day: monday }
     cooldown: { default-days: 7, semver-major-days: 14 }
     open-pull-requests-limit: 5
@@ -46,6 +49,18 @@ updates:
       action-minor-and-patch:
         update-types: [minor, patch]
       action-security:
+        applies-to: security-updates
+        patterns: ['*']
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: deps }
+    groups:
+      compose-minor-and-patch:
+        update-types: [minor, patch]
+      compose-security:
         applies-to: security-updates
         patterns: ['*']
   - package-ecosystem: pre-commit

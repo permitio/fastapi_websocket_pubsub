@@ -14,7 +14,7 @@ for resolution in lowest-direct highest; do
     python=3.15
   fi
   mkdir "$scan/$resolution"
-  uv pip compile --quiet --all-extras --no-annotate --no-sources --exclude-newer false \
+  uv pip compile --quiet --all-extras --no-annotate --exclude-newer false \
     --resolution "$resolution" --python-version "$python" pyproject.toml \
     -o "$scan/$resolution/requirements.txt"
 done

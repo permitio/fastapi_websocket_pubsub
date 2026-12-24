@@ -5,11 +5,31 @@ import os
 import uvicorn
 from fastapi import FastAPI
 
-from fastapi_websocket_pubsub import PubSubEndpoint
+from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
+from fastapi_websocket_pubsub.websocket_rpc_event_notifier import WebSocketRpcEventNotifier
 
 app = FastAPI()
-endpoint = PubSubEndpoint(broadcaster=os.getenv("BROADCAST_URL", "postgres://localhost:5432/"))
+bridge = EventBroadcaster(
+    os.getenv("BROADCAST_URL", "postgres://localhost:5432/"), WebSocketRpcEventNotifier()
+)
+endpoint = PubSubEndpoint(broadcaster=bridge)
 endpoint.register_route(app)
+
+
+async def resync() -> None:
+    """Bring clients up to date, since they missed events from other servers."""
+    print("The broker is back")
+    # With the ID of the bridge, the event reaches this server's clients only.
+    await bridge.notifier.notify("resync", notifier_id=bridge.id)
+
+
+bridge.on_reconnect(resync)
+
+
+@app.get("/healthy")
+async def healthy() -> bool:
+    """Stay healthy while the bridge reconnects."""
+    return bridge.is_healthy
 
 
 @app.get("/trigger")

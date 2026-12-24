@@ -16,7 +16,7 @@ credentials. It sends one order update, displays the topic and payload, then clo
 Install the [published package][pypi] in an empty directory with [uv][uv].
 
 ```sh
-uv venv --python 3.13
+uv venv --python 3.14
 source .venv/bin/activate
 uv pip install fastapi-websocket-pubsub uvicorn
 ```
@@ -95,16 +95,25 @@ to receive another event. Use Ctrl+C to stop the server.
   `await client.publish(["orders.shipped"], data={"order_id": 42})` to reach other subscribers.
 - **Change subscriptions.** Keep the client context open and call
   `await client.unsubscribe("orders.shipped")` when you no longer need that topic.
+- **Handle events in the server.** `await endpoint.subscribe("orders.shipped", callback)` calls
+  the async function `callback(subscription, data)` for each event. The topic is
+  `subscription.topic`.
+- **Receive every topic.** Subscribe a client or the endpoint to `ALL_TOPICS`, which you import from
+  `fastapi_websocket_pubsub`.
 - **Share events between processes.** Install the driver extra on every server and give each
   instance the same broker URL through `PubSubEndpoint(broadcaster=os.environ["BROADCAST_URL"])`.
-  On 1.0.1, call `await endpoint.main_loop(websocket)` from a FastAPI WebSocket route to
-  start the bridge. The source checkout handles this in `endpoint.register_route(app)`.
+  `endpoint.register_route(app)` and `await endpoint.main_loop(websocket)` both start the bridge.
   Keep credentials out of source files and logs.
 - **Handle disconnects.** The client can reconnect and resubscribe. If a missed event matters,
   fetch the current state on reconnect. The library doesn't keep a replay log.
 - **Protect the routes.** The example accepts local clients and publishers without authentication.
-  Authenticate the WebSocket and HTTP routes, authorize each publish and subscription, and use
-  `wss://` for network connections. Choose topic names that don't expose personal data.
+  Authenticate the WebSocket and HTTP routes, [authorize each publish and subscription][refuse],
+  and use `wss://` for network connections. Choose topic names that don't expose personal data.
+- **Send credentials from a client.** Send a token in a header, not in the URL, because servers and
+  proxies commonly log request URLs. Uvicorn's access log does. `PubSubClient` passes options that
+  it doesn't know to the WebSocket client: `additional_headers={"Authorization": f"Bearer {token}"}`
+  for `websockets`, the default, or `header=` with the same value for the `websocket-client`
+  transport of [the RPC library][rpc].
 
 | Server backend | Install in the active environment |
 | --- | --- |
@@ -113,28 +122,101 @@ to receive another event. Use Ctrl+C to stop the server.
 | Kafka | `uv pip install 'fastapi-websocket-pubsub[kafka]'` |
 | All three | `uv pip install 'fastapi-websocket-pubsub[all]'` |
 
-## Configure a server from source
+## Keep a client connected
 
-The following APIs describe the current checkout. See [Contributing][contributing] for setup.
+`client.start_client(uri)`, or entering
+the client's context, starts a task that connects, subscribes to the client's topics and connects
+again whenever the connection ends.
+
+- **Failures.** The client retries every failure, including a refused handshake. It waits a random
+  time of up to 1 second, then up to twice as long after each failure, with a limit of 120 seconds.
+  When the server closes with 1008 (refused) or 1013 (try again later), the limit is 30 seconds.
+  A connection that lasted 60 seconds resets the wait. After it, a normal close reconnects at once.
+  Only an error in the configuration ends the client: an invalid URI, an unknown connection option
+  or a missing extra.
+- **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to
+  connect. The error of the last attempt ends the client, and `await client.wait_until_done()`
+  raises it. `retry_config=False` makes one attempt. With both, the client still connects again
+  after the server closes an open connection. The error is `SubscriptionsRefusedError` when the
+  server refused the topics that the client subscribes to while it connects.
+- **Stopping.** `await client.disconnect()` stops the client in any phase. You can call it twice,
+  after a failure and inside a callback. Cancelling the task that runs `client.run(uri)`
+  stops the client too.
+- **Connect callbacks.** The client is ready once the server accepts its topics. Then the
+  `on_connect` callbacks run. The client cancels them if the connection closes, and connects
+  again if one of them raises an exception.
+
+## Configure a server
 
 ### Set the broker channel
 
 A channel carries **all** topics shared by a group of servers. Choose the same channel and URL
 for those servers. Clients still subscribe to individual topics such as `orders.shipped`.
-Use an explicit bridge when you want a channel other than the default `EventNotifier`.
+The default channel is named `EventNotifier`. Pass a bridge to use another one.
 
 ```python
 import os
 
-from fastapi_websocket_pubsub import EventBroadcaster, EventNotifier, PubSubEndpoint
+from fastapi_websocket_pubsub import (
+    EventBroadcaster,
+    PubSubEndpoint,
+    WebSocketRpcEventNotifier,
+)
 
-bridge = EventBroadcaster(os.environ["BROADCAST_URL"], EventNotifier(), channel="orders")
+bridge = EventBroadcaster(
+    os.environ["BROADCAST_URL"], WebSocketRpcEventNotifier(), channel="orders"
+)
 endpoint = PubSubEndpoint(broadcaster=bridge)
 ```
 
 Register this endpoint on the application as above. The endpoint shares the bridge's notifier.
+Use a `WebSocketRpcEventNotifier`, the default of an endpoint, so that a slow client doesn't hold
+up the others. A plain `EventNotifier` waits for every client.
+To serve several endpoints from one notifier, pass the same bridge to each. Two bridges with
+one notifier and one channel would send each other's events back to the broker without end.
 For a bridge managed separately, use `async with bridge:` or pair each `await bridge.connect()`
 with `await bridge.close()` in a `finally` block.
+
+### Handle a broker outage
+
+When the broker goes away, clients stay connected and local events still reach them. The bridge
+reconnects with a backoff of up to 5 seconds. It holds the events it could not share, up to
+10,000 messages and 64 MiB, and sends them in order 2 to 5 seconds after the reconnect, later
+after a longer outage. New events wait with them, because other servers may be reconnecting too.
+A broker that cannot be reached when the first client arrives counts as an outage too.
+
+A server can still miss events of other servers:
+
+- events sent just before the others noticed the outage, or beyond the limits above
+- events sent before it was back itself, when it took longer than the others, for example
+  because its connection attempt hung or its `backoff_max` is higher
+- events of a server that has no clients at the time, or a publish-only bridge. These do not
+  wait for other servers
+
+So reload in `on_reconnect` what subscribers must not miss:
+
+```python
+async def resync():
+    # With the ID of the bridge, the event reaches this server's clients only.
+    await bridge.notifier.notify("resync", notifier_id=bridge.id)
+
+
+remove = bridge.on_reconnect(resync)
+```
+
+| Name | Use |
+| --- | --- |
+| `on_disconnect`, `on_reconnect`, `on_give_up` | Register an async callback. Each returns a function that removes it. |
+| `is_connected`, `in_gap`, `gap_count` | Whether the bridge is subscribed, is in an outage, and how many outages it had. |
+| `is_healthy` | False when clients depend on a reader that gave up. Use it in a health check. |
+| `max_retries`, `backoff_min`, `backoff_max` | Limit the attempts and the waits. The default retries forever. |
+| `operation_timeout`, `settle_seconds` | Limit each broker call, and set the least wait before the held events are sent. |
+| `buffer_size`, `buffer_max_bytes` | Limit the events held in an outage or behind a slow broker. Set either to 0 to hold none. In a burst, up to 4 times as many may wait for the broker, and at least 1,000 events and 4 MiB. The oldest are dropped first. |
+
+A held event can arrive twice when its connection was lost before the broker confirmed it. An
+event that the broker refuses, such as a PostgreSQL payload of 8,000 bytes or more, is dropped
+with a warning. To filter or observe shared events, subclass `EventBroadcaster` and override
+`send_broadcast` or `receive_broadcast`.
 
 ### Supply a WebSocket serializer
 
@@ -155,6 +237,75 @@ def make_endpoint(socket_class):
 Both peers must agree on the wire format. Use default RPC methods or a subclass of
 `RpcEventServerMethods` on the supplied endpoint.
 
+### Refuse topics
+
+A channel restriction checks the topics of every client subscription and publication before it
+takes effect. Raise `RpcRefusedError` to close the connection and tell the client why. Any other
+exception also refuses the call, with a generic reason. Allow the topics that a client may use,
+and refuse all others, `ALL_TOPICS` included.
+
+```python
+from fastapi import FastAPI, WebSocket
+from fastapi_websocket_rpc import RpcRefusedError
+
+from fastapi_websocket_pubsub import PubSubEndpoint
+
+app = FastAPI()
+endpoint = PubSubEndpoint()
+
+
+async def only_permitted(topics, channel):
+    if not set(topics) <= channel.context["permitted"]:
+        raise RpcRefusedError("the token does not allow every topic")
+
+
+endpoint.notifier.add_channel_restriction(only_permitted)
+
+
+@app.websocket("/pubsub")
+async def serve(websocket: WebSocket):
+    # Read the permitted topics from credentials that your application verified.
+    await endpoint.main_loop(websocket, permitted={"orders.shipped"})
+```
+
+A client's `publish` replies when the event is handed to the delivery of every subscribed client
+and the callbacks of this server have run. It doesn't confirm that other clients received the
+event. With `sync=False` the reply comes right after the checks.
+
+A client's `publish` may name a `notifier_id`, and the subscriber with that ID doesn't get the
+event. Subscriber IDs are random by default, so another client doesn't know them. If yours are
+not secret, override `publish` in the methods class and refuse the argument.
+
+### Limit the shutdown
+
+Uvicorn waits for open connections before it exits. A client that stopped reading can hold up the
+exit until that client goes away. Set a limit in seconds:
+
+```sh
+uvicorn server:app --timeout-graceful-shutdown 5
+```
+
+### Add your own rules
+
+`PubSubEndpoint` takes the parts that an application may replace. The
+[custom server in the tests][custom] uses them together.
+
+| Argument | Use |
+| --- | --- |
+| `methods_class` | A subclass of `RpcEventServerMethods`, or a callable returning one, to check calls beyond their topics. In an override, get the topics from `parse_topics(topics, self.event_notifier.topic_limits)`, which returns them as a list. |
+| `notifier` | A subclass of `WebSocketRpcEventNotifier`. Override `deliver` to observe or change deliveries, and `undelivered` to count what a client that left or fell behind never acknowledged. |
+| `delivery_limits` | `DeliveryLimits` for the default notifier. By default a client is closed with status 1013 after 60 seconds without an acknowledgement, or when more than 64 MiB wait for one. |
+| `topic_limits` | `TopicLimits` for the default notifier. By default a client may hold 50,000 topics (`max_topics`) of 4,096 characters (`max_length`). A call past a limit closes the connection with status 1008. None turns a limit off. |
+| `connection_manager` | A subclass of `ConnectionManager` from `fastapi_websocket_rpc` to track or close client connections. |
+| `on_connect`, `on_disconnect` | Lists of async functions called with the RPC channel. After a disconnect, `channel.close_code` and `channel.close_reason` say why. |
+| `on_error` | A list of async functions called with the channel and the exception of a failed call. |
+
+`endpoint.publish` and `endpoint.notify` serve the code of this server only. A client's `publish`
+goes from the methods class to the notifier. To stop publications for a while, override `publish`
+in a subclass of `PubSubEndpoint` **and** in the methods class, where you can return `False` to
+drop the event or raise `RpcRefusedError` to close the connection. A channel restriction can refuse
+publications too, but it also gets subscriptions and cannot tell the two apart.
+
 ## Test a checkout
 
 Development on `master` requires Python 3.11 or later. In a fresh terminal at the repository root,
@@ -170,12 +321,15 @@ For development, publishing and upgrades, see [Contributing][contributing],
 [the changelog][changes] and [the migration guide][migration].
 Report vulnerabilities [privately][security]. This project uses the [MIT license][license].
 
+[refuse]: #refuse-topics
+[custom]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/tests/custom_server.py
 [ci]: https://github.com/permitio/fastapi_websocket_pubsub/actions/workflows/tests.yml
 [pypi-badge]: https://img.shields.io/pypi/v/fastapi-websocket-pubsub
 [pypi]: https://pypi.org/project/fastapi-websocket-pubsub/
 [uv]: https://docs.astral.sh/uv/
 [examples]: https://github.com/permitio/fastapi_websocket_pubsub/tree/master/examples
 [tests]: https://github.com/permitio/fastapi_websocket_pubsub/tree/master/tests
+[tenacity]: https://tenacity.readthedocs.io/
 [rpc]: https://github.com/permitio/fastapi_websocket_rpc
 [contributing]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/CONTRIBUTING.md
 [changes]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/CHANGELOG.md

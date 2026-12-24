@@ -1,10 +1,10 @@
 [build-system]
-requires = ["uv_build==0.13.15"]
+requires = ["uv_build==0.13.17"]
 build-backend = "uv_build"
 
 [project]
 name = "fastapi-websocket-pubsub"
-version = "0.3.9"
+version = "2.0.0"
 description = "Publish and subscribe to events over WebSockets with FastAPI."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,27 +12,41 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Permit.io, Ltd.", email = "support@permit.io" }]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Framework :: AsyncIO",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
     "Typing :: Typed",
 ]
 # Consumers share these packages with their FastAPI application. CI locks exact versions.
+# A lower bound is the oldest version that passes the tests. It rises for a vulnerability only
+# when this package uses the affected code. The application chooses the other updates.
 dependencies = [
-    "fastapi>=0.168.1,<1",
-    "fastapi-websocket-rpc>=0.1.29,<1",
-    "permit-broadcaster>=0.2.7,<1",
-    "pydantic>=2.14.4,<3",
-    "websockets>=17.4,<18",
+    "fastapi>=0.135.0,<1",
+    "fastapi-websocket-rpc>=0.2.0,<0.3",
+    "permit-broadcaster>=0.3.0,<0.4",
+    "pydantic>=2.12.0,<3; python_version < '3.15'",
+    "pydantic>=2.14.0,<3; python_version >= '3.15'",  # The first one with wheels for 3.15.
+    "typing-extensions>=4.15.0,<5",
+    "websockets>=17.4,<18",  # 17.4 limits the frames of a message.
 ]
 
 [project.optional-dependencies]
-redis = ["permit-broadcaster[redis]>=0.2.7,<1"]
-postgres = ["permit-broadcaster[postgres]>=0.2.7,<1"]
-kafka = ["permit-broadcaster[kafka]>=0.2.7,<1"]
-all = ["permit-broadcaster[redis,postgres,kafka]>=0.2.7,<1"]
+redis = ["permit-broadcaster[redis]>=0.3.0,<0.4"]
+postgres = ["permit-broadcaster[postgres]>=0.3.0,<0.4"]
+kafka = ["permit-broadcaster[kafka]>=0.3.0,<0.4"]
+all = ["permit-broadcaster[redis,postgres,kafka]>=0.3.0,<0.4"]
 
 [project.urls]
+Changelog = "https://github.com/permitio/fastapi_websocket_pubsub/blob/master/CHANGELOG.md"
 Repository = "https://github.com/permitio/fastapi_websocket_pubsub"
 Issues = "https://github.com/permitio/fastapi_websocket_pubsub/issues"
 
@@ -46,17 +60,18 @@ dev = [
     "pytest-cov==7.1.0",
     "pytest-timeout==2.4.0",
     "requests==2.34.2",
-    "ruff==0.17.7",
-    "ty==1.4.0",
+    "ruff==0.17.8",
+    "ty==1.5.0",
     "typos==1.53.0",
-    "typing-extensions==4.16.0",
-    "uv==0.13.15",
-    "uvicorn==0.57.0",
+    "uv==0.13.17",
+    "uvicorn==0.58.0",
 ]
 
 [tool.uv]
 required-version = ">=0.13.4"
 exclude-newer = "7 days"
+# Our own packages need no waiting time: a release here follows theirs.
+exclude-newer-package = { fastapi-websocket-rpc = false, permit-broadcaster = false }
 
 [tool.uv.build-backend]
 module-root = ""
@@ -68,7 +83,14 @@ testpaths = ["tests"]
 strict = true
 filterwarnings = ["error"]
 timeout = "30"
+markers = [
+    "integration: needs the services of docker-compose.yaml",
+    "wire_compat: installs released packages from PyPI to talk to this checkout",
+]
 addopts = [
+    # The plugin of anyio fails to load on its older versions. The tests use pytest-asyncio.
+    "-p", "no:anyio",
+    "-m", "not integration and not wire_compat",
     "--cov=fastapi_websocket_pubsub",
     "--cov-report=term-missing",
     "--cov-report=xml:coverage.xml",
@@ -79,7 +101,7 @@ branch = true
 relative_files = true
 
 [tool.coverage.report]
-fail_under = 85
+fail_under = 97
 
 [tool.ruff]
 line-length = 100
@@ -95,6 +117,7 @@ ignore = [
     "CPY001",  # The distribution ships LICENSE.
     "TRY003",  # Exception messages describe the failing operation.
     "D100", "D104", "D105", "D107",  # Document classes and public methods.
+    "G004",  # Loguru, which the RPC library can log through, does not fill in %s arguments.
     "PLR0913",  # Keyword-only options do not count towards the positional limit.
 ]
 
@@ -113,6 +136,8 @@ runtime-evaluated-base-classes = ["pydantic.BaseModel"]
 [tool.ruff.lint.per-file-ignores]
 # Test names describe expected behavior and assertions compare known values.
 "tests/**/*.py" = ["S101", "D1", "PLR2004", "SLF001", "INP001"]
+"tests/test_released_peers.py" = ["S603"]  # It runs uv and a script of this repository.
+"tests/released_peer.py" = ["T201"]  # The test reads the output of this script.
 # These examples run as standalone scripts with console output.
 "examples/*.py" = ["INP001", "T201"]
 

@@ -4,7 +4,8 @@ from typing import TYPE_CHECKING
 import pytest
 import requests
 from fastapi import WebSocket
-from fastapi_websocket_rpc import WebsocketRPCEndpoint
+from fastapi_websocket_rpc import RpcChannelClosedException, WebsocketRPCEndpoint
+from fastapi_websocket_rpc.schemas import RpcMessage
 from fastapi_websocket_rpc.simplewebsocket import JsonSerializingWebSocket
 from typing_extensions import override
 
@@ -61,7 +62,9 @@ async def test_claims_are_server_controlled(app: "FastAPI", uri: str) -> None:
     endpoint = PubSubEndpoint()
 
     async def check(topics: list[str], channel: "RpcChannel") -> None:
-        if set(topics).difference(channel.context["permitted"]):
+        permitted = channel.context["permitted"]
+        assert isinstance(permitted, list)
+        if set(topics).difference(permitted):
             raise PermissionError
 
     endpoint.notifier.add_channel_restriction(check)
@@ -70,24 +73,22 @@ async def test_claims_are_server_controlled(app: "FastAPI", uri: str) -> None:
     async def serve(websocket: WebSocket) -> None:
         await endpoint.main_loop(websocket, permitted=["public"])
 
-    events: list[object] = []
+    events: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
 
     async def receive(topic: str, data: object) -> None:
-        events.append((topic, data))
+        await events.put((topic, data))
 
     headers = {"headers": "{'permitted': ['private']}"}
     async with PubSubClient(server_uri=uri, additional_headers=headers) as client:
         await client.wait_until_ready()
-        denied = await client.subscribe("private", receive)
-        assert denied is not None
-        assert not denied.result
         allowed = await client.subscribe("public", receive)
         assert allowed is not None
         assert allowed.result
-        assert not (await client.publish(["private"])).result
         assert (await client.publish(["public"])).result
         await endpoint.publish(["private", "public"], "update")
-        assert events == [("public", "update")]
+        assert await events.get() == ("public", "update")
+        with pytest.raises(RpcChannelClosedException):
+            await client.publish(["private"])
 
 
 async def test_premade_endpoint_keeps_transport_and_hooks(app: "FastAPI", uri: str) -> None:
@@ -98,7 +99,7 @@ async def test_premade_endpoint_keeps_transport_and_hooks(app: "FastAPI", uri: s
 
     class CustomSocket(JsonSerializingWebSocket):
         @override
-        async def send(self, msg: object) -> None:
+        async def send(self, msg: RpcMessage) -> None:
             transport_used.set()
             await super().send(msg)
 
@@ -108,11 +109,7 @@ async def test_premade_endpoint_keeps_transport_and_hooks(app: "FastAPI", uri: s
     async def on_disconnect(_channel: "RpcChannel") -> None:
         disconnected.set()
 
-    # Published RPC 0.1.29 annotates the hooks as coroutines instead of callable factories.
-    rpc = WebsocketRPCEndpoint(
-        serializing_socket_cls=CustomSocket,
-        on_connect=[on_connect],  # ty: ignore[invalid-argument-type]
-    )
+    rpc = WebsocketRPCEndpoint(serializing_socket_cls=CustomSocket, on_connect=[on_connect])
     endpoint = PubSubEndpoint(endpoint=rpc, on_disconnect=[on_disconnect])
     endpoint.register_route(app)
 

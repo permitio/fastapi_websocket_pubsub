@@ -8,3 +8,7 @@ class PubSubClientException(PubSubException):
 
 class PubSubClientInvalidStateException(PubSubClientException):
     """The client cannot perform the requested operation in its current state."""
+
+
+class CallbackCancelledError(PubSubException):
+    """A callback of the application ended as cancelled, although nothing cancelled it."""

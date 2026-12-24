@@ -26,8 +26,10 @@ uv run --locked --all-extras prek run --all-files
   compatible with the minimum version declared in `pyproject.toml`.
 - Test changes in `tests/`. Exercise cancellation and failure paths for async work, and close
   clients, broker connections and tasks on every exit. Prefer loopback or in-memory transports.
-- Keep `examples/` and README code runnable. Use the [migration guide](MIGRATION.md) and
-  [migration skill](skills/fastapi-websocket-pubsub-1-migration/SKILL.md) for 0.x consumers.
+- Keep `examples/` and README code runnable. Use the [migration guide](MIGRATION.md) and the
+  skills for the move [to 1.0](skills/fastapi-websocket-pubsub-1-migration/SKILL.md) and
+  [to 2.0](skills/fastapi-websocket-pubsub-2-migration/SKILL.md) for consumers. Update the guide
+  with each breaking change.
 - Regenerate lockfiles with uv or pnpm. Keep Node scripts in `.github/scripts/`
   and their private package manifest and lockfile at the repository root.
 - Pin third-party actions to reviewed commit hashes. Test notifications offline. Never commit

@@ -3,6 +3,44 @@
 See the [PyPI release history][history] for distributions and [the migration guide][migration]
 for changes to Python support and broker dependencies. Dates below are first upload dates.
 
+## 2.0.0 · 2026-12-24
+
+Read [the migration guide][migration] before you update. Clients and servers of 0.3 and 1.0 keep
+working with this version.
+
+Thanks for the pull requests behind parts of this version: @shaulk ([#63](https://github.com/permitio/fastapi_websocket_pubsub/pull/63)), @guyzyl
+([#67](https://github.com/permitio/fastapi_websocket_pubsub/pull/67)), @roekatz ([#82](https://github.com/permitio/fastapi_websocket_pubsub/pull/82)), @daveads ([#84](https://github.com/permitio/fastapi_websocket_pubsub/pull/84)), @danyi1212
+([#93](https://github.com/permitio/fastapi_websocket_pubsub/pull/93)), @vchomakov ([#95](https://github.com/permitio/fastapi_websocket_pubsub/pull/95)), @Taiwo-Sh ([#97](https://github.com/permitio/fastapi_websocket_pubsub/pull/97)) and
+@Kyzgor ([#98](https://github.com/permitio/fastapi_websocket_pubsub/pull/98)). Thanks for the reports: @jorgeav527 ([#81](https://github.com/permitio/fastapi_websocket_pubsub/issues/81)) and
+@Taiwo-Sh ([#96](https://github.com/permitio/fastapi_websocket_pubsub/issues/96)).
+
+- Requires Python 3.11, FastAPI 0.135, Pydantic 2.12, websockets 17.4,
+  `fastapi-websocket-rpc` 0.2 and `permit-broadcaster` 0.3.
+- Each client gets its events on its own, in publish order. A client that falls too far behind is
+  closed with status 1013.
+- A subscriber holds each topic once, so an event arrives once.
+- A client that holds a topic and `ALL_TOPICS` gets each event once, where the server sent it
+  twice. In clients of 1.0.1 and earlier, the `ALL_TOPICS` callbacks also ran more often with every
+  event. Only an update of the client fixes that.
+- A refused call closes the connection with status 1008 and a reason.
+- `TopicLimits` sets how many topics a client may hold and how long they may be. The defaults are
+  50,000 topics of 4,096 characters.
+- The broadcaster bridge keeps its reader through an outage, holds broadcasts until the backbone
+  is back, and reports gaps through `on_disconnect`, `on_reconnect` and `on_give_up`.
+- The bridge sends the broadcasts that wait in one call where `permit-broadcaster` can, so a burst
+  takes fewer round trips.
+- `PubSubEndpoint.register_route` starts the broadcaster bridge, as `main_loop` does.
+- The client waits longer after each failed attempt, also when the server refuses the handshake
+  with status 401 or 403. It stops at once when cancelled, and is ready only once the server
+  accepted its topics.
+- `PubSubEndpoint`, `EventNotifier` and `EventBroadcaster` have public hooks, so that a custom
+  server needs no private names.
+
+## 1.0.2 · 2026-12-24
+
+- Requires `permit-broadcaster` below 0.3 and `fastapi-websocket-rpc` below 0.2, for applications
+  that stay on 1.0. The code is the same as in 1.0.1.
+
 ## [1.0.1][v101] · 2025-06-26
 
 Added `PubSubClient.unsubscribe` to stop receiving a topic without disconnecting.
@@ -50,11 +88,11 @@ Moved broker drivers into optional extras, raised the minimum versions to Python
 | 0.1.12 | 2021-02-18 | Serialized broker publication and fixed mutable defaults. |
 | 0.1.11 | 2021-02-16 | Updated callbacks and recovery from reader errors. |
 | 0.1.10 | 2021-02-18 | Updated reconnect handling and its tests. |
-| 0.1.9 | 2021-02-18 | Supported delayed readiness events. |
+| 0.1.9 | 2021-02-12 | Supported delayed readiness events. |
 | 0.1.8 | 2021-02-12 | Created events on the running loop. |
-| 0.1.7 | 2021-02-18 | Supported calling the client run loop directly. |
+| 0.1.7 | 2021-02-11 | Supported calling the client run loop directly. |
 | 0.1.6 | 2021-02-10 | Exposed common types and integrated WebSocket RPC logging. |
-| 0.1.5 | 2021-02-18 | Packaged the standalone Pub/Sub library. |
+| 0.1.5 | 2021-02-08 | Packaged the standalone Pub/Sub library. |
 
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [migration]: MIGRATION.md
