@@ -8,11 +8,7 @@ from broadcaster import Broadcast
 from fastapi_websocket_rpc.utils import gen_uid
 from pydantic import BaseModel, ValidationError
 
-from fastapi_websocket_pubsub.broadcast_outbox import (
-    DEFAULT_MAX_BYTES,
-    DEFAULT_MAX_ENTRIES,
-    BroadcastOutbox,
-)
+from fastapi_websocket_pubsub.broadcast_outbox import BroadcastOutbox
 from fastapi_websocket_pubsub.callbacks import run_callback
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, MAX_NAME_LOGGED, TopicList
 from fastapi_websocket_pubsub.logger import describe_error, describe_outage, get_logger
@@ -93,10 +89,10 @@ class EventBroadcaster:
         settle_seconds: Seconds a recovery waits after a reconnect before it sends the held
             broadcasts, so that other servers are subscribed again too.
         buffer_size: Broadcasts to hold during an outage, or for longer than `operation_timeout`
-            behind a slow backbone, dropping the oldest first. 0 turns the buffer off. Up to 4
-            times as many may wait in a burst, or 4 times the default when the buffer is off.
-        buffer_max_bytes: Bytes of serialized broadcasts to hold, and 4 times as many in a burst.
-            0 turns the buffer off too, it does not mean unlimited.
+            behind a slow backbone, dropping the oldest first. 0 turns the buffer off. In a
+            burst, 4 times as many may wait for the backbone, and at least 1,000.
+        buffer_max_bytes: Bytes of serialized broadcasts to hold. In a burst, 4 times as many may
+            wait, and at least 4 MiB. 0 turns the buffer off too, it does not mean unlimited.
 
     Raises:
         ValueError: No backend supports the URL.
@@ -116,8 +112,8 @@ class EventBroadcaster:
         backoff_max: float = 30.0,
         operation_timeout: float = 10.0,
         settle_seconds: float = 2.0,
-        buffer_size: int = DEFAULT_MAX_ENTRIES,
-        buffer_max_bytes: int = DEFAULT_MAX_BYTES,
+        buffer_size: int = 10_000,
+        buffer_max_bytes: int = 64 * 1024 * 1024,
     ) -> None:
         if broadcast_type is None:
             # A URL or an installation that can never work fails here, not at each retry.

@@ -64,11 +64,12 @@ class _Outgoing:
 
 # A client chooses its topics, and the length of a topic can be why the broker refuses it.
 MAX_TOPICS_LOGGED = 200
-DEFAULT_MAX_ENTRIES = 10_000
-DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 # How many times the buffer may wait for a broker that has not failed. A burst needs more
 # room than an outage, because it is over sooner.
 BURST_FACTOR = 4
+# For a small buffer, or none: a broker that works must still get a burst.
+MIN_BURST_ENTRIES = 1000
+MIN_BURST_BYTES = 4 * 1024 * 1024
 
 
 class BroadcastOutbox:
@@ -77,7 +78,8 @@ class BroadcastOutbox:
     After a transport failure, or when its owner calls `hold`, the outbox holds what it could not
     send, within its limits, and newer broadcasts queue behind. The owner calls `replay`, and a
     timer retries as well. The limits also apply to broadcasts that a slow broker keeps waiting
-    for longer than the timeout. At most 4 times the limits wait before that.
+    for longer than the timeout. Before that, at most 4 times the limits wait, or 1,000
+    broadcasts and 4 MiB if that is more.
 
     Args:
         channel: Broker channel to publish on.
@@ -85,8 +87,8 @@ class BroadcastOutbox:
         may_replay: Whether the timer may replay now.
         backoff: Seconds to wait after a number of failures in a row.
         timeout: Seconds one publish may take, and the longest a publisher waits.
-        max_entries: Broadcasts to hold. 0 holds none, and 4 times the default may wait.
-        max_bytes: Bytes of payload to hold. 0 holds none, and 4 times the default may wait.
+        max_entries: Broadcasts to hold. 0 holds none.
+        max_bytes: Bytes of payload to hold. 0 holds none.
     """
 
     def __init__(
@@ -107,8 +109,8 @@ class BroadcastOutbox:
         self._timeout = timeout
         self._max_entries = max_entries
         self._max_bytes = max_bytes
-        self._burst_entries = BURST_FACTOR * (max(max_entries, 0) or DEFAULT_MAX_ENTRIES)
-        self._burst_bytes = BURST_FACTOR * (max(max_bytes, 0) or DEFAULT_MAX_BYTES)
+        self._burst_entries = max(BURST_FACTOR * max_entries, MIN_BURST_ENTRIES)
+        self._burst_bytes = max(BURST_FACTOR * max_bytes, MIN_BURST_BYTES)
         self._queue: deque[_Outgoing] = deque()
         self._queued_bytes = 0
         # The last one queued, until the queue is sent.

@@ -846,7 +846,7 @@ async def test_broadcast_bigger_than_the_buffer_drops_no_other(backbone: Backbon
 async def test_burst_larger_than_the_buffer_is_sent_when_the_backbone_works(
     backbone: Backbone,
 ) -> None:
-    bridge = make_bridge(backbone, buffer_size=15)
+    bridge = make_bridge(backbone, buffer_size=5)
     async with bridge.get_sharing_context():
         await asyncio.gather(*(publish(bridge, number) for number in range(50)))
     assert backbone.sent_data() == list(range(50))
@@ -880,10 +880,26 @@ async def test_broadcasts_do_not_pile_up_behind_a_slow_backbone(
     assert caplog.text.count("The broker is too slow") == 1
 
 
-@pytest.mark.parametrize("limits", [{"buffer_size": 3}, {"buffer_max_bytes": 3 * 1100}])
-async def test_a_burst_queues_at_most_four_buffers(
-    backbone: Backbone, caplog: pytest.LogCaptureFixture, limits: dict[str, Any]
+@pytest.mark.parametrize(
+    ("limits", "size", "burst", "sent"),
+    [
+        ({"buffer_size": 300}, 1, 1250, 1200),
+        ({"buffer_max_bytes": 2 * 1024 * 1024}, 100_000, 100, 83),
+        # A small buffer, or none, has room for 1,000 broadcasts and 4 MiB.
+        ({"buffer_size": 0}, 1, 1050, 1000),
+        ({"buffer_max_bytes": 0}, 100_000, 50, 41),
+    ],
+)
+async def test_a_burst_drops_its_oldest_broadcasts_past_the_cap(  # noqa: PLR0917
+    backbone: Backbone,
+    caplog: pytest.LogCaptureFixture,
+    limits: dict[str, Any],
+    size: int,
+    burst: int,
+    sent: int,
 ) -> None:
+    caplog.set_level("INFO")
+    backbone.max_message = 2 * size + 1000
     broker_answers = asyncio.Event()
 
     class Silent(FakeConnection):
@@ -893,18 +909,18 @@ async def test_a_burst_queues_at_most_four_buffers(
             await super().connect()
 
     bridge = make_bridge(backbone, Silent, **limits)
-    # A broadcast has about 100 bytes besides this.
-    padding = "x" * 1000
+    padding = "x" * size
     async with bridge.get_sharing_context():
         publishers = [
-            asyncio.create_task(publish(bridge, [number, padding])) for number in range(50)
+            asyncio.create_task(publish(bridge, [number, padding])) for number in range(burst)
         ]
         # The publishers of dropped broadcasts do not wait for the broker.
-        await until(lambda: sum(publisher.done() for publisher in publishers) == 38)
+        await until(lambda: sum(publisher.done() for publisher in publishers) == burst - sent)
         broker_answers.set()
         await asyncio.gather(*publishers)
-    assert backbone.sent_data() == [[number, padding] for number in range(38, 50)]
+    assert backbone.sent_data() == [[number, padding] for number in range(burst - sent, burst)]
     assert caplog.text.count("The broker is too slow") == 1
+    assert f"dropped {burst - sent}" in caplog.text
 
 
 @pytest.mark.parametrize(
