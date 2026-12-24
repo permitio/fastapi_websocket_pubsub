@@ -5,13 +5,14 @@ from typing import TYPE_CHECKING, assert_type
 from typing_extensions import override
 
 from fastapi_websocket_pubsub import (
+    BroadcastNotification,
+    DeliveryLimits,
+    EventBroadcaster,
+    EventCallback,
+    PendingDeliveries,
     PubSubClient,
     PubSubEndpoint,
     Subscription,
-)
-from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
-    DeliveryLimits,
-    PendingDeliveries,
     WebSocketRpcEventNotifier,
 )
 
@@ -40,6 +41,15 @@ class CountingNotifier(WebSocketRpcEventNotifier):
         await self.forget(subscriber_id, channel)
 
 
+class OrdersBridge(EventBroadcaster):
+    """Share only the events of one topic with other servers."""
+
+    @override
+    async def send_broadcast(self, notification: BroadcastNotification) -> None:
+        if notification.topics == ["orders"]:
+            await super().send_broadcast(notification)
+
+
 async def consume(app: "FastAPI", uri: str) -> None:
     endpoint = PubSubEndpoint()
     endpoint.register_route(app)
@@ -53,7 +63,8 @@ async def consume(app: "FastAPI", uri: str) -> None:
     async def observe_count(_subscription: Subscription, data: dict[str, int]) -> None:
         await handle("count", data["count"])
 
-    assert_type(await endpoint.subscribe("orders", observe), list[Subscription])
+    callback: EventCallback = observe
+    assert_type(await endpoint.subscribe("orders", callback), list[Subscription])
     assert_type(await endpoint.subscribe("counts", observe_count), list[Subscription])
     async with PubSubClient(["orders"], handle, server_uri=uri) as client:
         await client.wait_until_ready()
