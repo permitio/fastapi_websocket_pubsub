@@ -11,7 +11,9 @@ Clients and servers of 0.3, 1.0 and 2.0 work together, so you can update them on
 broadcaster, `permit-broadcaster` 0.3. Read
 [the changes of `fastapi-websocket-rpc`][rpc] if your application uses it directly. Check
 [`pyproject.toml`](pyproject.toml) for all dependency bounds. Pass client connection hooks,
-`server_uri`, endpoint remote ID and disconnect options as keyword arguments.
+`server_uri`, endpoint remote ID and disconnect options as keyword arguments. So are `sync` and
+`notifier_id` of `publish`, `wait_on_reader` of `run` and `start_client`, and `create_event` of
+`wait_until_ready`.
 
 ## Subscriptions and delivery
 

@@ -149,7 +149,10 @@ class PubSubClient:
         return self._ready_event.is_set() and self._stop_reason is None
 
     async def wait_until_done(self) -> None:
-        """Wait until the client ends, and raise the error that ended it, if any."""
+        """Wait until the client ends, and raise the error that ended it, if any.
+
+        It waits for a client that start_client started. Cancelling the wait cancels the client.
+        """
         if self._run_task is not None:
             await self._run_task
 
@@ -210,6 +213,11 @@ class PubSubClient:
         Cancelling it, or calling disconnect, ends it in any phase: while it connects, waits
         to connect again, runs the connect callbacks or reads. A disconnect before the run ends
         it at once.
+
+        Args:
+            uri: WebSocket URL of the PubSub endpoint.
+            wait_on_reader: Connect again after a connection ends. When False, the client stays
+                without a connection until it is stopped.
         """
         self._forget_stop()
         reason = "The client was stopped"
@@ -336,7 +344,20 @@ class PubSubClient:
     def subscribe(
         self, topic: "Topic", callback: TopicCallback
     ) -> "Awaitable[RpcResponse[bool] | None]":
-        """Register a handler and, if connected, return an awaitable for the remote update."""
+        """Register a callback for a topic, before or after the client connects.
+
+        Await the result: a client that is ready asks the server for a new topic only then. The
+        client keeps the topic and subscribes to it on every connection. A server that refuses
+        it closes each of them, until the application unsubscribes the topic.
+
+        Args:
+            topic: A topic, or ALL_TOPICS for every topic.
+            callback: Async function called with the keyword arguments topic and data. Adding it
+                twice calls it twice.
+
+        Returns:
+            An awaitable for the reply of the server, or for None when there is nothing to ask.
+        """
         first = topic not in self._callbacks
         self._callbacks.setdefault(topic, []).append(callback)
         if first and self.is_ready() and self._rpc_channel is not None:
@@ -347,7 +368,13 @@ class PubSubClient:
         return _Completed()
 
     def unsubscribe(self, topic: "Topic") -> "Awaitable[RpcResponse[bool] | None]":
-        """Remove one topic or all subscriptions, awaiting the update when connected."""
+        """Remove a topic with all its callbacks, or every topic for ALL_TOPICS.
+
+        Await the result: a client that is ready tells the server only then.
+
+        Returns:
+            An awaitable for the reply of the server, or for None when there is nothing to tell.
+        """
         if topic == ALL_TOPICS:
             topics = list(self._callbacks)
             self._callbacks.clear()
@@ -370,7 +397,21 @@ class PubSubClient:
         sync: bool = True,
         notifier_id: str | None = None,
     ) -> "RpcResponse[bool]":
-        """Publish over the current connection and return the server's RPC response."""
+        """Publish an event to the other subscribers, and return the reply of the server.
+
+        Args:
+            topics: Topics to publish on.
+            data: Event data that JSON can carry.
+            sync: Have the server reply after it handed the event to its subscribers. When
+                False, it replies before that.
+            notifier_id: Sender that does not get the event, instead of this client. With any
+                other ID, this client gets its own event if it subscribed to the topic.
+
+        Raises:
+            PubSubClientInvalidStateException: The client is not ready.
+            RpcChannelClosedException: The connection closed before the reply, for example
+                because the server refused the call.
+        """
         if not self.is_ready() or self._rpc_channel is None:
             msg = "Client not connected"
             raise PubSubClientInvalidStateException(msg)
@@ -401,7 +442,16 @@ class PubSubClient:
         *,
         wait_on_reader: bool = True,
     ) -> None:
-        """Schedule the client on the running loop, or run synchronously outside a loop."""
+        """Start the client on the running loop, or run it to its end outside a loop.
+
+        Args:
+            server_uri: WebSocket URL of the PubSub endpoint.
+            loop: Event loop to use instead of the running one.
+            wait_on_reader: Connect again after a connection ends, as in run.
+
+        Raises:
+            PubSubClientInvalidStateException: The client is running.
+        """
         if self._run_task is not None and not self._run_task.done():
             msg = "Client already running"
             raise PubSubClientInvalidStateException(msg)
@@ -421,5 +471,5 @@ class PubSubClient:
     def start_client_async(
         self, server_uri: str, loop: asyncio.AbstractEventLoop | None = None
     ) -> None:
-        """Start the client without reconnecting on reader completion."""
+        """Start the client as start_client does, for one connection only."""
         self.start_client(server_uri, loop, wait_on_reader=False)
