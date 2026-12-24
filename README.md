@@ -109,8 +109,11 @@ to receive another event. Use Ctrl+C to stop the server.
 - **Protect the routes.** The example accepts local clients and publishers without authentication.
   Authenticate the WebSocket and HTTP routes, [authorize each publish and subscription][refuse],
   and use `wss://` for network connections. Choose topic names that don't expose personal data.
-- **Send credentials from a client.** `PubSubClient` passes options that it doesn't know to the
-  WebSocket client, for example `additional_headers={"Authorization": f"Bearer {token}"}`.
+- **Send credentials from a client.** Send a token in a header, not in the URL, because servers and
+  proxies commonly log request URLs. Uvicorn's access log does. `PubSubClient` passes options that
+  it doesn't know to the WebSocket client: `additional_headers={"Authorization": f"Bearer {token}"}`
+  for `websockets`, the default, or `header=` with the same value for the `websocket-client`
+  transport of [the RPC library][rpc].
 
 | Server backend | Install in the active environment |
 | --- | --- |
