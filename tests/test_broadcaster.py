@@ -247,6 +247,21 @@ async def test_a_publisher_that_leaves_does_not_split_its_event(
     assert handled == backbone.sent_data() == ([1] if passed else [])
 
 
+async def test_events_are_shared_until_the_last_context_ends() -> None:
+    backbone = Backbone()
+    bridge = make_bridge(backbone)
+    async with bridge.get_sharing_context():
+        async with bridge.get_sharing_context():
+            await publish(bridge, 1)
+        await publish(bridge, 2)
+    await publish(bridge, 3)
+    # Nothing is left to release.
+    await bridge.close()
+    async with bridge.get_sharing_context():
+        await publish(bridge, 4)
+    assert backbone.sent_data() == [1, 2, 4]
+
+
 async def test_broadcast_between_two_endpoints(app: "FastAPI", uri: str) -> None:
     destination = EventBroadcaster("memory://", EventNotifier(), channel="shared")
     published: list[str] = []
@@ -277,11 +292,12 @@ async def test_broadcast_between_two_endpoints(app: "FastAPI", uri: str) -> None
         PubSubClient(["orders"], receive, server_uri=uri.replace("pubsub", "source")) as second,
     ):
         await asyncio.gather(first.wait_until_ready(), second.wait_until_ready())
-        await source.publish("orders", {"id": 1})
-        assert await received.get() == ("orders", {"id": 1})
-        assert await received.get() == ("orders", {"id": 1})
-        assert published == ["shared"]
-        assert received.empty()
+        await source.publish("orders", 1)
+        await source.publish("orders", 2)
+        # A copy of the first event would arrive before the second one.
+        events = [await received.get() for _ in range(4)]
+        assert sorted(events, key=str) == [("orders", 1)] * 2 + [("orders", 2)] * 2
+        assert published == ["shared"] * 2
     with pytest.raises(ValueError, match="share a notifier"):
         PubSubEndpoint(notifier=EventNotifier(), broadcaster=publisher)
 
@@ -876,6 +892,21 @@ async def test_full_buffer_drops_the_oldest_and_logs_once(
         await until(lambda: backbone.sent_data() == kept)
         await publish(bridge, 7)
         await until(lambda: backbone.sent_data() == [*kept, 7])
+
+
+async def test_each_outage_is_logged_with_its_own_counts(caplog: pytest.LogCaptureFixture) -> None:
+    backbone = Backbone()
+    bridge = make_bridge(backbone, buffer_size=2)
+    async with bridge.get_sharing_context():
+        for start in (0, 10):
+            backbone.cut()
+            await publish(bridge, start, start + 1, start + 2)
+            backbone.restore()
+            await until(lambda start=start: start + 2 in backbone.sent_data())
+    assert backbone.sent_data() == [1, 2, 11, 12]
+    warnings = [record.message for record in caplog.records if record.levelname == "WARNING"]
+    assert sum("Broadcasting failed" in message for message in warnings) == 2
+    assert sum("do not fit in the buffer" in message for message in warnings) == 2
 
 
 async def test_broadcast_bigger_than_the_buffer_drops_no_other(backbone: Backbone) -> None:
@@ -1502,6 +1533,39 @@ async def test_session_that_carried_a_message_resets_the_attempts(backbone: Back
         await until(lambda: backbone.readers)
 
 
+async def test_session_without_messages_lasts_and_resets_the_attempts(
+    backbone: Backbone, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("fastapi_websocket_pubsub.event_broadcaster.MIN_SESSION_SECONDS", 0.05)
+    bridge = make_bridge(backbone, max_retries=1, operation_timeout=0.05)
+    async with bridge:
+        await until(lambda: backbone.readers)
+        await asyncio.sleep(0.15)
+        assert backbone.attempts == 1
+        backbone.drop_readers()
+        await until(lambda: backbone.attempts == 2)
+
+
+async def test_unsubscribing_over_a_silent_connection_does_not_block_the_reader(
+    backbone: Backbone,
+) -> None:
+    class Silent(FakeConnection):
+        @override
+        @asynccontextmanager
+        async def subscribe(self, channel: str) -> "AsyncGenerator[AsyncIterator[Event]]":
+            async with super().subscribe(channel) as events:
+                try:
+                    yield events
+                finally:
+                    await asyncio.Event().wait()
+
+    bridge = make_bridge(backbone, Silent, operation_timeout=0.05)
+    async with bridge:
+        await until(lambda: backbone.readers)
+        backbone.drop_readers()
+        await until(lambda: backbone.attempts == 2)
+
+
 async def test_slow_or_failing_subscriber_does_not_stop_the_reader(backbone: Backbone) -> None:
     bridge = make_bridge(backbone)
     release = asyncio.Event()
@@ -1770,6 +1834,18 @@ async def test_connections_end_with_the_reader(
         if not reads:
             peer.socket.transport.abort()
     await until(lambda: bridge.get_reader_task() is None)
+
+
+async def test_clients_outlive_the_reader_by_default(app: "FastAPI", uri: str) -> None:
+    backbone = Backbone()
+    bridge = make_bridge(backbone, max_retries=1, notifier=WebSocketRpcEventNotifier())
+    PubSubEndpoint(broadcaster=bridge).register_route(app)
+    async with open_peer(uri) as peer:
+        assert await peer.call("ping") == "pong"
+        backbone.cut()
+        await bridge.wait_until_done()
+        await asyncio.sleep(0.02)
+        assert await peer.call("ping") == "pong"
 
 
 async def test_a_cancelled_endpoint_ends_as_cancelled_while_its_connection_closes(
