@@ -123,9 +123,12 @@ class WebSocketRpcEventNotifier(EventNotifier):
             channel: Remove only what this connection subscribed. A peer that connected again
                 under the same ID before its old connection ended keeps its new subscriptions.
         """
-        for peer in list(self._peers.values()):
-            if channel is None or peer.channel is channel:
-                self._discard_queued(peer, subscriber_id)
+        if channel is None:
+            peers = list(self._peers.values())
+        else:
+            peers = [self._peers[channel]] if channel in self._peers else []
+        for peer in peers:
+            self._discard_queued(peer, subscriber_id)
         await super().forget(subscriber_id, channel)
 
     @override
