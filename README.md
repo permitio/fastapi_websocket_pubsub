@@ -97,8 +97,7 @@ to receive another event. Use Ctrl+C to stop the server.
   `await client.unsubscribe("orders.shipped")` when you no longer need that topic.
 - **Share events between processes.** Install the driver extra on every server and give each
   instance the same broker URL through `PubSubEndpoint(broadcaster=os.environ["BROADCAST_URL"])`.
-  On 1.0.1, call `await endpoint.main_loop(websocket)` from a FastAPI WebSocket route to
-  start the bridge. The source checkout handles this in `endpoint.register_route(app)`.
+  `endpoint.register_route(app)` and `await endpoint.main_loop(websocket)` both start the bridge.
   Keep credentials out of source files and logs.
 - **Handle disconnects.** The client can reconnect and resubscribe. If a missed event matters,
   fetch the current state on reconnect. The library doesn't keep a replay log.
@@ -115,7 +114,7 @@ to receive another event. Use Ctrl+C to stop the server.
 
 ## Keep a client connected
 
-The following behavior describes the current checkout. `client.start_client(uri)`, or entering
+`client.start_client(uri)`, or entering
 the client's context, starts a task that connects, subscribes to the client's topics and connects
 again whenever the connection ends.
 
@@ -133,9 +132,7 @@ again whenever the connection ends.
   `on_connect` callbacks run. The client cancels them if the connection closes, and connects
   again if one of them raises an exception.
 
-## Configure a server from source
-
-The following APIs describe the current checkout. See [Contributing][contributing] for setup.
+## Configure a server
 
 ### Set the broker channel
 

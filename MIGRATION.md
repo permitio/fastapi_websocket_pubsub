@@ -1,46 +1,17 @@
-# Migrating from 0.x to 1.0
+# Migrating to 2.0
 
-These changes apply to the [published 1.0 series][history]. For an agent-assisted upgrade, use
-[the 1.0 migration skill][skill].
+These changes apply when you move from 1.0 to 2.0. For a move from 0.x, read
+[the steps to 1.0](#migrating-from-0x-to-10) first.
 
-## P1. Check Python and WebSockets
+Clients and servers of 0.3, 1.0 and 2.0 work together, so you can update them one at a time.
 
-The 1.0 releases require Python 3.9 or later and `websockets` 14 or later. Check application
-manifests, server images and CI before refreshing the lockfile. A project pinned to Python 3.8
-may still resolve an older 0.x release. Check the actual environment after installing.
+## Requirements
 
-```sh
-uv pip show fastapi-websocket-pubsub
-```
-
-## P2. Choose broker drivers
-
-The 0.3 releases installed all broker drivers. In 1.0, single-process applications can keep
-the base requirement. A server passing a broadcaster URL must select the corresponding extra.
-
-| Broker | Requirement for the 1.0 series |
-| --- | --- |
-| Redis | `fastapi-websocket-pubsub[redis]>=1.0,<1.1` |
-| PostgreSQL | `fastapi-websocket-pubsub[postgres]>=1.0,<1.1` |
-| Kafka | `fastapi-websocket-pubsub[kafka]>=1.0,<1.1` |
-| Multiple drivers | `fastapi-websocket-pubsub[all]>=1.0,<1.1` |
-
-Install the extra on every participating worker. Start two workers with a test broker, subscribe
-on one, publish through the other, and check that the subscriber receives the expected message.
-
-## P3. Check subscriptions and logging
-
-Keep the `fastapi_websocket_pubsub` import. Await readiness before publishing. A client callback
-accepts both `topic` and `data` keywords. The 1.0.1 client can unsubscribe while connected.
-Payload logs moved to debug level. Use a synthetic event in tests and avoid enabling debug logs
-on sensitive topics.
-
-## Working from source
-
-The current checkout requires Python 3.11 or newer and Pydantic 2. Check
-[`pyproject.toml`](pyproject.toml) for dependency bounds. Pass client connection hooks,
-`server_uri`, endpoint remote ID and disconnect options as keyword arguments. Use
-[the development setup](CONTRIBUTING.md) and test your application against that environment.
+2.0 requires Python 3.11 or newer, Pydantic 2, `fastapi-websocket-rpc` 1.0 and, for a
+broadcaster, `permit-broadcaster` 0.3. Read
+[the changes of `fastapi-websocket-rpc`][rpc] if your application uses it directly. Check
+[`pyproject.toml`](pyproject.toml) for all dependency bounds. Pass client connection hooks,
+`server_uri`, endpoint remote ID and disconnect options as keyword arguments.
 
 ## Subscriptions and delivery
 
@@ -62,7 +33,7 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - A notifier subclass can use `restrict`, `topics_of` and `forget`, and override `deliver` to
   observe or change each delivery. `callback_subscribers` is gone; override `deliver` instead.
 
-### Broadcaster outages
+## Broadcaster outages
 
 - `EventBroadcaster` keeps its reader through an outage of the broker and reconnects with a
   backoff. Clients stay connected, also with `ignore_broadcaster_disconnected=False`. Pass
@@ -113,7 +84,7 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - With `ignore_broadcaster_disconnected=False`, clients are closed with status 1013 when the
   broadcast reader ends. Before, the connection ended without a close frame.
 
-### Client lifecycle
+## Client lifecycle
 
 - Cancelling the task that runs a client ends it in every phase. Version 1.0.1 retried a
   cancelled connection attempt.
@@ -125,7 +96,7 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - A connect callback is cancelled when its connection closes or when another connect callback
   fails. Handle `asyncio.CancelledError` in a `finally` block when it holds resources.
 
-### Client reconnection
+## Client reconnection
 
 - The client retries every failed attempt, also a handshake refused with 401 or 403. Version
   1.0.1 raised after a refused handshake. To get that error, and the retries of every other
@@ -140,7 +111,7 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - The RPC library logs the reason of a failed attempt or an abnormal close as one warning.
   The client logs the next wait at INFO, with the host and port of the server only.
 
-### Client readiness and types
+## Client readiness and types
 
 - A client whose topics the server refuses is not ready. It closes the connection and tries again
   after a wait. In 1.0.1 it reported that it was ready and got no events. With `retry_config=False`
@@ -151,5 +122,43 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 `await client.wait_until_ready()` raises `PubSubClientInvalidStateException` when the client
 stopped because its connection failed. In 1.0.1 it waited forever.
 
+# Migrating from 0.x to 1.0
+
+These changes apply to the [published 1.0 series][history]. For an agent-assisted upgrade, use
+[the 1.0 migration skill][skill].
+
+## P1. Check Python and WebSockets
+
+The 1.0 releases require Python 3.9 or later and `websockets` 14 or later. Check application
+manifests, server images and CI before refreshing the lockfile. A project pinned to Python 3.8
+may still resolve an older 0.x release. Check the actual environment after installing.
+
+```sh
+uv pip show fastapi-websocket-pubsub
+```
+
+## P2. Choose broker drivers
+
+The 0.3 releases installed all broker drivers. In 1.0, single-process applications can keep
+the base requirement. A server passing a broadcaster URL must select the corresponding extra.
+
+| Broker | Requirement for the 1.0 series |
+| --- | --- |
+| Redis | `fastapi-websocket-pubsub[redis]>=1.0,<1.1` |
+| PostgreSQL | `fastapi-websocket-pubsub[postgres]>=1.0,<1.1` |
+| Kafka | `fastapi-websocket-pubsub[kafka]>=1.0,<1.1` |
+| Multiple drivers | `fastapi-websocket-pubsub[all]>=1.0,<1.1` |
+
+Install the extra on every participating worker. Start two workers with a test broker, subscribe
+on one, publish through the other, and check that the subscriber receives the expected message.
+
+## P3. Check subscriptions and logging
+
+Keep the `fastapi_websocket_pubsub` import. Await readiness before publishing. A client callback
+accepts both `topic` and `data` keywords. The 1.0.1 client can unsubscribe while connected.
+Payload logs moved to debug level. Use a synthetic event in tests and avoid enabling debug logs
+on sensitive topics.
+
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
+[rpc]: https://github.com/permitio/fastapi_websocket_rpc/blob/master/MIGRATION.md

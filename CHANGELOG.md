@@ -3,6 +3,23 @@
 See the [PyPI release history][history] for distributions and [the migration guide][migration]
 for changes to Python support and broker dependencies. Dates below are first upload dates.
 
+## 2.0.0 · not released yet
+
+Read [the migration guide][migration] before you update. Clients and servers of 0.3 and 1.0 keep
+working with this version.
+
+- Requires Python 3.11, Pydantic 2, `fastapi-websocket-rpc` 1.0 and `permit-broadcaster` 0.3.
+- Each client gets its events on its own, in publish order. A slow client no longer holds up the
+  others or the publisher. One that falls too far behind is closed with status 1013.
+- A subscriber holds each topic once, so an event arrives once.
+- A refused call closes the connection with status 1008 and a reason.
+- The broadcaster bridge keeps its reader through an outage, holds broadcasts until the backbone
+  is back, and reports gaps through `on_disconnect`, `on_reconnect` and `on_give_up`.
+- The client backs off between attempts, stops at once when cancelled, and is ready only once
+  the server accepted its topics.
+- `PubSubEndpoint`, `EventNotifier` and `EventBroadcaster` have public hooks, so that a custom
+  server needs no private names.
+
 ## [1.0.1][v101] · 2025-06-26
 
 Added `PubSubClient.unsubscribe` to stop receiving a topic without disconnecting.
