@@ -146,7 +146,7 @@ connected.
 - **Pause when you publish in bulk.** One burst of more than about 65,000 small events can pass the
   64 MiB limit below, even for a client that keeps up otherwise. Pause between chunks, for example
   `await asyncio.sleep(2)` after every 10,000 events, or raise `max_pending_bytes`. The limit is per
-  client, and decoded data can take about five times its JSON size in memory.
+  client. Data with many small values can take several times its JSON size in memory.
 - **A slow client is closed.** After 60 seconds without an acknowledgement, or with more than 64 MiB
   waiting for one, the server closes the client with status 1013 and unsubscribes it. The client
   should connect again and catch up. Change the limits with
