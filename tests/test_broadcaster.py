@@ -1,4 +1,5 @@
 import asyncio
+import random
 import sys
 from contextlib import asynccontextmanager
 from functools import partial
@@ -13,14 +14,22 @@ import pytest
 from broadcaster import Broadcast, Event
 from typing_extensions import override
 
-from fastapi_websocket_pubsub import EventBroadcaster, EventNotifier, PubSubClient, PubSubEndpoint
+from fastapi_websocket_pubsub import (
+    ALL_TOPICS,
+    EventBroadcaster,
+    EventNotifier,
+    PubSubClient,
+    PubSubEndpoint,
+)
 from fastapi_websocket_pubsub.broadcast_outbox import is_transport_error
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
+from fastapi_websocket_pubsub.websocket_rpc_event_notifier import WebSocketRpcEventNotifier
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
     from fastapi import FastAPI
+    from fastapi_websocket_rpc import RpcChannel
 
     from fastapi_websocket_pubsub import Subscription
 
@@ -132,12 +141,17 @@ def make_bridge(
     connection: type[FakeConnection] = FakeConnection,
     /,
     bridge_class: type[EventBroadcaster] = EventBroadcaster,
+    notifier: EventNotifier | None = None,
     **options: Any,
 ) -> EventBroadcaster:
     transport = cast("type[Broadcast]", cast("object", partial(connection, backbone)))
     options = {"backoff_min": 0.01, "backoff_max": 0.02, "settle_seconds": 0} | options
     return bridge_class(
-        CREDENTIALS_URL, EventNotifier(), channel="orders", broadcast_type=transport, **options
+        CREDENTIALS_URL,
+        notifier or EventNotifier(),
+        channel="orders",
+        broadcast_type=transport,
+        **options,
     )
 
 
@@ -699,6 +713,64 @@ async def test_subclass_can_observe_and_filter_broadcasts(
         await until(lambda: ("seen", 1) in received)
     assert received == ["local", "shared", ("seen", 1)]
     assert "private override detail" not in caplog.text
+
+
+class SlowlyFiltering(EventBroadcaster):
+    """Await something of varying duration before each delivery."""
+
+    @override
+    async def receive_broadcast(self, notification: BroadcastNotification) -> None:
+        await asyncio.sleep(random.uniform(0, 0.002))  # noqa: S311 - a duration, not a secret.
+        await super().receive_broadcast(notification)
+
+
+@pytest.mark.parametrize("bridge_class", [EventBroadcaster, SlowlyFiltering])
+async def test_clients_get_broadcasts_in_the_order_of_the_backbone(
+    app: "FastAPI", uri: str, bridge_class: type[EventBroadcaster]
+) -> None:
+    backbone = Backbone()
+    notifier = WebSocketRpcEventNotifier()
+    bridge = make_bridge(backbone, bridge_class=bridge_class, notifier=notifier)
+    endpoint = PubSubEndpoint(broadcaster=bridge)
+    endpoint.register_route(app)
+    numbers = list(range(1000))
+    started: list[object] = []
+    finished: list[object] = []
+
+    async def restriction(_topics: list[str], _channel: "RpcChannel") -> None:
+        await asyncio.sleep(random.uniform(0, 0.005))  # noqa: S311 - a duration, not a secret.
+
+    async def on_server(_subscription: "Subscription", data: object) -> None:
+        started.append(data)
+        await asyncio.sleep(random.uniform(0, 0.02))  # noqa: S311 - a duration, not a secret.
+        finished.append(data)
+
+    notifier.add_channel_restriction(restriction)
+    await endpoint.subscribe(["paid", "shipped"], on_server)
+
+    def client(topics: list[str], received: list[object]) -> PubSubClient:
+        async def receive(topic: str, data: object) -> None:
+            assert topic in {"paid", "shipped"}
+            received.append(data)
+
+        return PubSubClient(topics, receive, server_uri=uri)
+
+    first: list[object] = []
+    second: list[object] = []
+    wildcard: list[object] = []
+    async with (
+        client(["paid", "shipped"], first) as one,
+        client(["shipped", "paid"], second) as two,
+        client([ALL_TOPICS], wildcard) as three,
+    ):
+        await asyncio.gather(*(peer.wait_until_ready() for peer in (one, two, three)))
+        for number in numbers:
+            backbone.send_note("paid" if number % 3 else "shipped", number)
+        events = (first, second, wildcard, finished)
+        await until(lambda: all(len(seen) >= len(numbers) for seen in events))
+    assert first == second == wildcard == started == numbers
+    # The callbacks of this server run apart, so a slow one holds up nothing.
+    assert finished != numbers
 
 
 async def test_wire_format_matches_the_released_servers(backbone: Backbone) -> None:

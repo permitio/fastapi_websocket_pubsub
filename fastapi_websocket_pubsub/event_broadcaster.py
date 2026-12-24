@@ -84,8 +84,10 @@ class EventBroadcaster:
         operation_timeout: Seconds one connect, subscribe, publish or disconnect may take.
         settle_seconds: Seconds a recovery waits after a reconnect before it sends the held
             broadcasts, so that other servers are subscribed again too.
-        buffer_size: Broadcasts to hold during an outage, dropping the oldest first. 0 holds none.
-        buffer_max_bytes: Bytes of serialized broadcasts to hold. 0 holds none.
+        buffer_size: Broadcasts to hold during an outage, dropping the oldest first. 0 turns the
+            buffer off.
+        buffer_max_bytes: Bytes of serialized broadcasts to hold. 0 turns the buffer off too, it
+            does not mean unlimited.
     """
 
     def __init__(
@@ -142,6 +144,8 @@ class EventBroadcaster:
             max_entries=buffer_size,
             max_bytes=buffer_max_bytes,
         )
+        # Deliveries of the current reader, which ends them when it is stopped.
+        self._deliveries: set[asyncio.Task[None]] = set()
         # The event loop keeps only weak references to tasks.
         self._tasks: set[asyncio.Task[None]] = set()
 
@@ -186,8 +190,9 @@ class EventBroadcaster:
     def on_disconnect(self, callback: HookCallback) -> Callable[[], None]:
         """Run a callback when an established subscription to the backbone is lost.
 
-        Connections lost again before `on_reconnect` ran belong to the same outage and do not run
-        it again. Hooks run in the background, one after the other.
+        A connection lost again before the `on_reconnect` hooks started belongs to the same outage
+        and does not run it again, so the two come in pairs. `gap_count` counts every loss. Hooks
+        run in the background, one after the other.
 
         Returns:
             A function that removes the callback.
@@ -196,6 +201,9 @@ class EventBroadcaster:
 
     def on_reconnect(self, callback: HookCallback) -> Callable[[], None]:
         """Run a callback after an outage, once the held broadcasts were sent.
+
+        It runs once for an outage, also when the connection was lost several times before the
+        backbone settled. A connection lost while the callbacks run is a new outage.
 
         Messages from other servers were missed during the outage, so this is the place to bring
         subscribers up to date. It does not run for the first connection. The reader keeps reading
@@ -208,6 +216,9 @@ class EventBroadcaster:
 
     def on_give_up(self, callback: HookCallback) -> Callable[[], None]:
         """Run a callback when `max_retries` attempts in a row failed, before the reader ends.
+
+        The reader task ends once the callbacks returned, so a callback may wait, for example to
+        space out the restarts of a server.
 
         Returns:
             A function that removes the callback.
@@ -257,9 +268,21 @@ class EventBroadcaster:
     async def receive_broadcast(self, notification: BroadcastNotification) -> None:
         """Deliver one notification from another server locally. Override to filter or observe.
 
-        Each call runs in its own task, started in the order of arrival.
+        The reader awaits each call before it reads on, so an override that awaits keeps the order
+        of arrival, and a slow one holds up the messages behind it. The delivery itself runs in a
+        task: callbacks of this server may still run when this method returns.
         """
-        await self.notifier.notify(notification.topics, notification.data, notifier_id=self._id)
+        # Tasks start in the order they are created. The notifier hands an event over to the
+        # clients before it awaits anything, so clients get events in this order.
+        delivery = self._spawn(self._deliver(notification))
+        self._deliveries.add(delivery)
+        delivery.add_done_callback(self._deliveries.discard)
+
+    async def _deliver(self, note: BroadcastNotification) -> None:
+        try:
+            await self.notifier.notify(note.topics, note.data, notifier_id=self._id)
+        except Exception as exc:  # noqa: BLE001 - a notifier subclass may raise anything.
+            logger.warning("Delivering a broadcast failed (%s)", type(exc).__name__)
 
     def _reader_is_running(self) -> bool:
         return self._subscription_task is not None and not self._subscription_task.done()
@@ -384,11 +407,10 @@ class EventBroadcaster:
 
     async def _run_reader(self, attempted: asyncio.Event) -> None:
         """Read until cancelled, or until `max_retries` attempts in a row failed."""
-        deliveries: set[asyncio.Task[None]] = set()
         failures = 0
         try:
             while True:
-                failures = 0 if await self._read_session(attempted, deliveries) else failures + 1
+                failures = 0 if await self._read_session(attempted) else failures + 1
                 attempted.set()
                 if self._max_retries and failures >= self._max_retries:
                     logger.error("Broadcast reader gave up after %d failed attempts", failures)
@@ -396,17 +418,15 @@ class EventBroadcaster:
                     return
                 await asyncio.sleep(self._backoff(failures))
         except asyncio.CancelledError:
-            if deliveries:
-                for delivery in deliveries:
+            if self._deliveries:
+                for delivery in self._deliveries:
                     delivery.cancel()
-                await asyncio.wait(deliveries)
+                await asyncio.wait(self._deliveries)
             raise
         finally:
             attempted.set()
 
-    async def _read_session(
-        self, attempted: asyncio.Event, deliveries: set[asyncio.Task[None]]
-    ) -> bool:
+    async def _read_session(self, attempted: asyncio.Event) -> bool:
         """Subscribe once and read until the connection ends. Return whether the session held."""
         loop = asyncio.get_running_loop()
         subscribed_at: float | None = None
@@ -426,7 +446,7 @@ class EventBroadcaster:
                     # permit-broadcaster 0.2.7 declares an optional iterator but yields events.
                     async for event in cast("AsyncIterable[Event]", subscriber):
                         received = True
-                        self._receive(event.message, deliveries)
+                        await self._receive(event.message)
                 except Exception as exc:  # noqa: BLE001 - any backend error ends the session.
                     cause = type(exc).__name__
                 finally:
@@ -484,23 +504,18 @@ class EventBroadcaster:
             if self._gap_count == gap:
                 return
 
-    def _receive(self, message: str, deliveries: set[asyncio.Task[None]]) -> None:
+    async def _receive(self, message: str) -> None:
         try:
             note = BroadcastNotification.model_validate_json(message)
         except ValidationError:
             logger.warning("Discarding an invalid broadcast notification")
             return
-        if note.notifier_id != self._id:
-            # Reading goes on while a subscriber handles this one, so a lost connection is noticed.
-            delivery = self._spawn(self._deliver(note))
-            deliveries.add(delivery)
-            delivery.add_done_callback(deliveries.discard)
-
-    async def _deliver(self, note: BroadcastNotification) -> None:
+        if note.notifier_id == self._id:
+            return
         try:
             await self.receive_broadcast(note)
-        except Exception as exc:  # noqa: BLE001 - the reader outlives a failed delivery.
-            logger.warning("Delivering a broadcast failed (%s)", type(exc).__name__)
+        except Exception as exc:  # noqa: BLE001 - the reader outlives a failing override.
+            logger.warning("Receiving a broadcast failed (%s)", type(exc).__name__)
 
     @asynccontextmanager
     async def _connection(self) -> "AsyncGenerator[Broadcast]":
