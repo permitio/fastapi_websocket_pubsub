@@ -167,6 +167,9 @@ class EventBroadcaster:
         self._tasks: set[asyncio.Task[None]] = set()
         # Events that the current reader took from the backbone and that are still handled.
         self._deliveries: set[asyncio.Task[None]] = set()
+        # Readers inside `receive_broadcast`. One that is stopped there has a time limit set, and
+        # ends after that event.
+        self._receiving: dict[asyncio.Task[object] | None, asyncio.TimerHandle | None] = {}
 
     @property
     def id(self) -> NotifierId:
@@ -307,14 +310,10 @@ class EventBroadcaster:
         """
         # Tasks start in the order they are created. The notifier hands an event over to the
         # clients before it awaits anything, so clients get events in this order.
-        self._spawn_delivery(self._deliver(notification))
-
-    def _spawn_delivery(self, coroutine: "Coroutine[object, object, None]") -> asyncio.Task[None]:
-        delivery = self._spawn(coroutine)
+        delivery = self._spawn(self._deliver(notification))
         deliveries = self._deliveries
         deliveries.add(delivery)
         delivery.add_done_callback(deliveries.discard)
-        return delivery
 
     async def _deliver(self, note: BroadcastNotification) -> None:
         try:
@@ -454,12 +453,17 @@ class EventBroadcaster:
         return reader
 
     def _stop_idle_reader(self) -> asyncio.Task[None] | None:
-        """Cancel the reader if nobody needs it, and return it. It then closes its connection."""
+        """Stop the reader if nobody needs it, and return it. It then closes its connection."""
         # The hooks may disconnect the last client. The reader stays until they are over.
         if self._listen_count or self._recovery is not None or self._giving_up:
             return None
         task = self._forget_reader()
-        if task is not None:
+        if task is None:
+            return None
+        if task in self._receiving:
+            loop = asyncio.get_running_loop()
+            self._receiving[task] = loop.call_later(self._operation_timeout, task.cancel)
+        else:
             task.cancel()
         return task
 
@@ -514,8 +518,7 @@ class EventBroadcaster:
         """Let callbacks end in time, then cancel those that still run."""
         try:
             async with asyncio.timeout(self._operation_timeout):
-                # An event in `receive_broadcast` adds its delivery meanwhile.
-                while deliveries:
+                if deliveries:
                     await asyncio.wait(deliveries)
         except TimeoutError:
             get_logger("EventBroadcaster").warning(
@@ -558,8 +561,7 @@ class EventBroadcaster:
                 try:
                     async for event in subscriber:
                         received = True
-                        # A task of its own, so that stopping the reader does not cut it off.
-                        await asyncio.wait({self._spawn_delivery(self._receive(event.message))})
+                        await self._receive(event.message)
                 except Exception as exc:  # noqa: BLE001 - any backend error ends the session.
                     cause = describe_outage(exc)
                 finally:
@@ -633,6 +635,18 @@ class EventBroadcaster:
                 return
 
     async def _receive(self, message: str) -> None:
+        """Handle one message. A reader that is stopped meanwhile ends after it."""
+        reader = asyncio.current_task()
+        self._receiving[reader] = None
+        try:
+            await self._handle(message)
+        finally:
+            limit = self._receiving.pop(reader)
+        if limit is not None:
+            limit.cancel()
+            raise asyncio.CancelledError
+
+    async def _handle(self, message: str) -> None:
         try:
             note = BroadcastNotification.model_validate_json(message)
         except ValidationError:

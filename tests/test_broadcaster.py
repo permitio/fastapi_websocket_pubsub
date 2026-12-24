@@ -1550,7 +1550,7 @@ async def test_an_event_in_progress_is_finished_after_the_last_listener_left(
     backbone.send_note("paid", 1)
     await asyncio.sleep(0.01)
     leaving = asyncio.create_task(bridge.close())
-    await until(lambda: not backbone.open_connections)
+    await until(lambda: bridge.get_reader_task() is None)
     backbone.send_note("paid", "sent while nobody listens")
     await asyncio.sleep(0.01)
     assert not leaving.done()
@@ -1593,6 +1593,34 @@ async def test_a_listener_that_arrives_while_callbacks_finish_gets_each_event_on
     await bridge.close()
     assert started == ["slow", *numbers]
     assert finished == [*numbers, "slow"]
+
+
+async def test_an_event_held_back_for_too_long_does_not_keep_the_reader(
+    backbone: Backbone,
+) -> None:
+    bridge = make_bridge(backbone, bridge_class=HeldBack, operation_timeout=0.1)
+    assert isinstance(bridge, HeldBack)
+    bridge.released = asyncio.Event()
+    received = await collect(bridge)
+    async with asyncio.timeout(5):
+        async with bridge:
+            backbone.send_note("paid", 1)
+            await asyncio.sleep(0.01)
+    assert received == []
+    assert backbone.open_connections == 0
+
+
+async def test_a_burst_is_read_without_waiting_for_other_tasks(backbone: Backbone) -> None:
+    """A reader that falls behind on a busy event loop loses events with the connection."""
+    bridge = make_bridge(backbone)
+    received = await collect(bridge)
+    async with bridge:
+        for number in range(1000):
+            backbone.send_note("paid", number)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert all(queue.empty() for queue in backbone.readers)
+        await until(lambda: received == [*range(1000)])
 
 
 async def test_callbacks_that_do_not_finish_are_cancelled_with_one_warning(
