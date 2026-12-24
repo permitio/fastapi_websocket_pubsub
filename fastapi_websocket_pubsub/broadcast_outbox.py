@@ -17,21 +17,23 @@ if TYPE_CHECKING:
 
     from fastapi_websocket_pubsub.event_notifier import TopicList
 
-# What the drivers raise for a lost connection, besides OSError. The drivers are optional.
+# What the drivers raise, besides OSError, for a lost connection or a server that cannot take
+# any message now, such as a standby after a failover. The drivers are optional.
 _TRANSPORT_ERRORS = {
     "aiokafka.errors": ("KafkaTimeoutError",),
     "asyncpg.exceptions": (
+        "InsufficientResourcesError",
         "InterfaceError",
         "OperatorInterventionError",
         "PostgresConnectionError",
-        "TooManyConnectionsError",
+        "ReadOnlySQLTransactionError",
     ),
     "redis.exceptions": ("ConnectionError", "TimeoutError"),
 }
 
 
 def is_transport_error(error: Exception) -> bool:
-    """Tell a lost, refused or silent connection from a message that the broker refuses."""
+    """Tell a broker that takes no message now from one that refuses this message."""
     # aiokafka marks the errors that may pass, such as a partition without a leader.
     if isinstance(error, OSError) or getattr(error, "retriable", False):
         return True

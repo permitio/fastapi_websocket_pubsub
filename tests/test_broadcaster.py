@@ -676,6 +676,9 @@ def test_transport_errors_of_the_drivers() -> None:
         asyncpg.ConnectionDoesNotExistError(),
         asyncpg.AdminShutdownError(),
         asyncpg.TooManyConnectionsError(),
+        asyncpg.OutOfMemoryError(),
+        # What a Postgres server answers to NOTIFY once a failover made it a standby.
+        asyncpg.ReadOnlySQLTransactionError(),
         aiokafka.errors.KafkaConnectionError(),
         aiokafka.errors.KafkaTimeoutError(),
         redis.exceptions.ConnectionError(),
