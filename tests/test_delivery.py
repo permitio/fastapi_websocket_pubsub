@@ -335,6 +335,29 @@ async def test_data_that_is_no_json_still_reaches_server_callbacks(
     assert "PydanticSerializationError" in line
 
 
+async def test_data_nested_too_deep_for_peers_still_reaches_server_callbacks(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    notifier = WebSocketRpcEventNotifier()
+    peer = await join(notifier)
+    received: list[object] = []
+
+    async def receive(_subscription: Subscription, data: object) -> None:
+        received.append(data)
+
+    await notifier.subscribe("local", "orders", receive)
+    # Pydantic writes this depth and does not read it.
+    data: list[object] = []
+    for _ in range(220):
+        data = [data]
+    await notifier.notify("orders", data)
+    await notifier.notify("orders", 1)
+    assert await peer.received.get() == 1
+    assert received == [data, 1]
+    [line] = warnings(caplog)
+    assert "ValueError" in line
+
+
 async def test_peer_that_leaves_is_no_error(caplog: pytest.LogCaptureFixture) -> None:
     notifier = WebSocketRpcEventNotifier()
     peer = await join(notifier, reading=False)

@@ -141,13 +141,13 @@ class WebSocketRpcEventNotifier(EventNotifier):
         """Queue one event for the peers, encoded once for all of them."""
         try:
             encoded = EVENT_DATA.dump_json(data)
+            # The caller may change its object while the event waits in a queue.
+            snapshot = from_json(encoded)
         except Exception as exc:  # noqa: BLE001 - serializers of application types may raise.
             get_logger("EventNotifier").warning(
                 f"Event data cannot be sent to peers ({type(exc).__name__})"
             )
             return
-        # The caller may change its object while the event waits in a queue.
-        snapshot = from_json(encoded)
         for subscription in subscriptions:
             if subscription.channel is not None and not subscription.channel.isClosed():
                 self._enqueue(subscription.channel, _Message(subscription, snapshot, len(encoded)))
