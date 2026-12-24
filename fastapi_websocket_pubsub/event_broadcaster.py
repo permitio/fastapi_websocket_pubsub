@@ -407,9 +407,13 @@ class EventBroadcaster:
         return self._subscription_task
 
     async def wait_until_done(self) -> None:
-        """Wait for the current reader without cancelling it when the caller is cancelled."""
+        """Wait until the current reader gave up or was stopped.
+
+        Cancelling the caller does not stop the reader, and stopping the reader does not cancel
+        the caller.
+        """
         if self._subscription_task is not None:
-            await asyncio.shield(self._subscription_task)
+            await asyncio.wait({self._subscription_task})
 
     async def _run_reader(self, attempted: asyncio.Event) -> None:
         """Read until cancelled, or until `max_retries` attempts in a row failed."""

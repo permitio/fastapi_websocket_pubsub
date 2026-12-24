@@ -873,6 +873,22 @@ async def test_cancelled_first_listener_leaves_no_reader(backbone: Backbone) -> 
         assert backbone.readers
 
 
+async def test_waiting_for_the_reader_neither_stops_it_nor_is_cancelled_by_it(
+    backbone: Backbone,
+) -> None:
+    bridge = make_bridge(backbone)
+    async with bridge:
+        cancelled = asyncio.create_task(bridge.wait_until_done())
+        waiting = asyncio.create_task(bridge.wait_until_done())
+        await asyncio.sleep(0.01)
+        cancelled.cancel()
+        await asyncio.wait({cancelled})
+        assert bridge.is_connected
+        assert not waiting.done()
+    async with asyncio.timeout(1):
+        await waiting
+
+
 @pytest.mark.parametrize("flapping", [False, True], ids=["unreachable", "sessions end at once"])
 async def test_reader_gives_up_after_max_retries(backbone: Backbone, *, flapping: bool) -> None:
     backbone.flapping = flapping
