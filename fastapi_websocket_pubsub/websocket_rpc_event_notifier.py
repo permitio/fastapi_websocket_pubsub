@@ -1,6 +1,7 @@
 import asyncio
 from collections import deque
 from collections.abc import Coroutine, Iterable
+from contextvars import Context
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -76,6 +77,8 @@ class _Peer:
     """Deliveries of one connection, kept only while messages are pending or it is closing."""
 
     channel: RpcChannel
+    # Whoever publishes may close the peer, whose hooks must not see the publisher's variables.
+    context: Context
     silent_since: float
     queue: deque[_Message] = field(default_factory=deque)
     messages: int = 0
@@ -116,7 +119,8 @@ class WebSocketRpcEventNotifier(EventNotifier):
         """Observe the messages that a peer never acknowledged. Override it to count or log them.
 
         It runs once for a connection that ended, or that is closed for falling behind, with
-        messages pending. The default does nothing.
+        messages pending. It sees the context variables of the call that subscribed that peer,
+        not those of a publisher. The default does nothing.
 
         Args:
             channel: The connection of that peer.
@@ -176,7 +180,9 @@ class WebSocketRpcEventNotifier(EventNotifier):
         loop = asyncio.get_running_loop()
         peer = self._peers.get(channel)
         if peer is None:
-            peer = self._peers[channel] = _Peer(channel, silent_since=loop.time())
+            peer = self._peers[channel] = _Peer(
+                channel, message.subscription.context, silent_since=loop.time()
+            )
             if self.limits.reply_timeout is not None:
                 peer.timer = loop.call_later(self.limits.reply_timeout, self._check_silence, peer)
         if peer.closing:
@@ -282,12 +288,12 @@ class WebSocketRpcEventNotifier(EventNotifier):
             # The delivery that found the connection gone ends by itself.
             if worker is not asyncio.current_task():
                 worker.cancel()
-        self._report_undelivered(peer.channel, pending)
+        peer.context.run(self._report_undelivered, peer.channel, pending)
         if peer.channel.isClosed():
             # The endpoint is unsubscribing it already.
             self._drop_record(peer)
         else:
-            self._spawn(self._disconnect(peer, reason))
+            self._spawn(self._disconnect(peer, reason), peer.context)
 
     def _report_undelivered(self, channel: RpcChannel, pending: PendingDeliveries) -> None:
         get_logger("EventNotifier").debug(
@@ -320,8 +326,10 @@ class WebSocketRpcEventNotifier(EventNotifier):
         finally:
             self._drop_record(peer)
 
-    def _spawn(self, coroutine: Coroutine[None, None, None]) -> asyncio.Task[None]:
-        task = asyncio.create_task(coroutine)
+    def _spawn(
+        self, coroutine: Coroutine[None, None, None], context: Context | None = None
+    ) -> asyncio.Task[None]:
+        task = asyncio.create_task(coroutine, context=context)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task

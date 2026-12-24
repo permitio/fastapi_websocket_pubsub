@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable
+from contextvars import Context, copy_context
 from typing import Annotated
 
 from fastapi_websocket_rpc import RpcChannel, RpcRefusedError
@@ -26,7 +27,8 @@ class Subscription(BaseModel):
     """One subscriber's callback for a topic, identified independently of the subscriber.
 
     `channel` is the connection of the peer that subscribed, or None for a callback of this
-    server. It is never part of a dump, so it never reaches a peer.
+    server. `context` holds the context variables of the call that subscribed. Neither is ever part
+    of a dump, so they never reach a peer.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -38,6 +40,9 @@ class Subscription(BaseModel):
     notifier_id: str | None = None
     channel: Annotated[RpcChannel | None, SkipValidation] = Field(
         default=None, exclude=True, repr=False
+    )
+    context: Annotated[Context, SkipValidation] = Field(
+        default_factory=copy_context, exclude=True, repr=False
     )
 
 

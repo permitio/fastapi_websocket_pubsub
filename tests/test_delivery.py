@@ -3,9 +3,11 @@
 import asyncio
 import json
 import logging
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from fastapi import WebSocket
 from fastapi_websocket_rpc import (
     RpcChannel,
     RpcChannelClosedException,
@@ -17,7 +19,7 @@ from typing_extensions import override
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
-from fastapi_websocket_pubsub import PubSubClient, PubSubEndpoint, Subscription
+from fastapi_websocket_pubsub import ALL_TOPICS, PubSubClient, PubSubEndpoint, Subscription
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     DeliveryLimits,
@@ -30,6 +32,8 @@ if TYPE_CHECKING:
     from fastapi_websocket_rpc.schemas import RpcMessage
 
 SHORT = 0.1
+# What an application may keep for each connection, such as the tenant for its logs.
+tenant: ContextVar[str] = ContextVar("tenant", default="none")
 
 
 class Socket(SimpleWebSocket["RpcMessage", object]):
@@ -671,6 +675,81 @@ async def test_failing_unsubscribe_hook_does_not_keep_a_closed_peer(
     [_, *lines] = warnings(caplog)
     assert len(lines) == 2
     assert all("ValueError" in line and "private detail" not in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    "limits", [DeliveryLimits(max_pending=1), DeliveryLimits(reply_timeout=SHORT)]
+)
+async def test_hooks_of_a_closed_peer_run_in_its_own_context(limits: DeliveryLimits) -> None:
+    seen: list[tuple[str, str]] = []
+
+    class Observed(WebSocketRpcEventNotifier):
+        @override
+        def undelivered(self, channel: RpcChannel, pending: PendingDeliveries) -> None:
+            seen.append(("undelivered", tenant.get()))
+
+    async def left(_channel: RpcChannel) -> None:
+        seen.append(("disconnect", tenant.get()))
+
+    async def unsubscribed(_identity: str, _topics: list[str]) -> None:
+        seen.append(("unsubscribe", tenant.get()))
+
+    async def enter() -> Peer:
+        tenant.set("slow")
+        peer = await join(notifier, reading=False, topics=ALL_TOPICS)
+        peer.register_disconnect_handler([left])
+        return peer
+
+    async def publish() -> None:
+        tenant.set("publisher")
+        await notifier.notify("orders", 1)
+        await notifier.notify("orders", 2)
+
+    notifier = Observed(limits)
+    notifier.register_unsubscribe_event(unsubscribed)
+    slow = await asyncio.create_task(enter())
+    await asyncio.create_task(publish())
+    async with asyncio.timeout(5):
+        await slow.wait_until_closed()
+    await drain()
+    assert sorted(seen) == [
+        ("disconnect", "slow"),
+        ("undelivered", "slow"),
+        ("unsubscribe", "slow"),
+    ]
+
+
+async def test_hooks_of_a_slow_client_run_in_the_context_of_its_route(
+    app: "FastAPI", uri: str
+) -> None:
+    left: list[str] = []
+
+    async def record(_channel: RpcChannel) -> None:
+        left.append(tenant.get())
+
+    endpoint = PubSubEndpoint(on_disconnect=[record], delivery_limits=DeliveryLimits(max_pending=1))
+
+    @app.websocket("/{name}/pubsub")
+    async def serve(websocket: WebSocket, name: str) -> None:
+        tenant.set(name)
+        await endpoint.main_loop(websocket)
+
+    async def ignore(topic: str, data: object) -> None:
+        pass
+
+    async with (
+        connect(uri.replace("/pubsub", "/slow/pubsub")) as slow,
+        PubSubClient(
+            ["other"], ignore, server_uri=uri.replace("/pubsub", "/publisher/pubsub")
+        ) as publisher,
+    ):
+        await subscribe_raw(slow)
+        await publisher.wait_until_ready()
+        async with asyncio.timeout(5):
+            await publisher.publish(["orders"], 1)
+            await publisher.publish(["orders"], 2)
+            await slow.wait_closed()
+        assert left == ["slow"]
 
 
 async def subscribe_raw(websocket: ClientConnection) -> None:
