@@ -512,6 +512,21 @@ async def test_a_peer_is_unsubscribed_whether_or_not_its_remote_id_arrived(
     assert not endpoint.notifier.topics_of("reported")
 
 
+async def test_a_peer_with_a_remote_id_does_not_get_its_own_events(
+    app: "FastAPI", uri: str
+) -> None:
+    endpoint = PubSubEndpoint(
+        methods_class=partial(RpcEventServerMethods, rpc_channel_get_remote_id=True),
+        rpc_channel_get_remote_id=True,
+    )
+    endpoint.register_route(app)
+    async with open_peer(uri, channel_id="reported") as peer:
+        assert await peer.call("subscribe", topics=["orders"]) is True
+        assert await peer.call("publish", topics=["orders"], data="own") is True
+        await endpoint.publish("orders", "other")
+        assert await peer.event() == ("orders", "other")
+
+
 async def test_unsubscribe_ends_only_the_subscriptions_of_its_connection(
     app: "FastAPI", uri: str
 ) -> None:

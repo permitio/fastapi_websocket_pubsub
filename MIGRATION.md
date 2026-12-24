@@ -82,6 +82,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
   `RpcEventServerMethods`. `endpoint.notify` calls `endpoint.publish`, so a subclass overrides
   `publish` alone. As before, publications of clients reach neither: override `publish` of the
   methods class for them.
+- With `rpc_channel_get_remote_id=True` on the methods class, a client no longer gets the events
+  it publishes itself. Without that option it never did.
 - When a client disconnects, the endpoint calls `notifier.forget(subscriber_id, channel)`. A
   notifier subclass that overrides `unsubscribe` to track clients that left must override
   `forget` too.
