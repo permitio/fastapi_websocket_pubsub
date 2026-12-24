@@ -10,14 +10,21 @@ working with this version.
 
 - Requires Python 3.11, FastAPI 0.135, Pydantic 2.12, websockets 17.4,
   `fastapi-websocket-rpc` 1.0 and `permit-broadcaster` 0.3.
-- Each client gets its events on its own, in publish order. A slow client no longer holds up the
-  others or the publisher. One that falls too far behind is closed with status 1013.
+- Each client gets its events on its own, in publish order. A client that falls too far behind is
+  closed with status 1013.
 - A subscriber holds each topic once, so an event arrives once.
+- A client that holds a topic and `ALL_TOPICS` gets each event once, where the server sent it
+  twice. In clients of 1.0.1 and earlier, the `ALL_TOPICS` callbacks also ran more often with every
+  event. Only an update of the client fixes that.
 - A refused call closes the connection with status 1008 and a reason.
+- `TopicLimits` sets how many topics a client may hold and how long they may be. The defaults are
+  50,000 topics of 4,096 characters.
 - The broadcaster bridge keeps its reader through an outage, holds broadcasts until the backbone
   is back, and reports gaps through `on_disconnect`, `on_reconnect` and `on_give_up`.
-- The client backs off between attempts, stops at once when cancelled, and is ready only once
-  the server accepted its topics.
+- `PubSubEndpoint.register_route` starts the broadcaster bridge, as `main_loop` does.
+- The client waits longer after each failed attempt, also when the server refuses the handshake
+  with status 401 or 403. It stops at once when cancelled, and is ready only once the server
+  accepted its topics.
 - `PubSubEndpoint`, `EventNotifier` and `EventBroadcaster` have public hooks, so that a custom
   server needs no private names.
 
