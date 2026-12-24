@@ -19,8 +19,7 @@ if TYPE_CHECKING:
 
 logger = get_logger("EventBroadcaster")
 
-# What the drivers and permit-broadcaster raise for a lost connection, besides OSError. The drivers
-# are optional, and permit-broadcaster 0.2.7 has no such error.
+# What the drivers raise for a lost connection, besides OSError. The drivers are optional.
 _TRANSPORT_ERRORS = {
     "aiokafka.errors": ("KafkaTimeoutError",),
     "asyncio_redis.exceptions": ("NotConnectedError", "TimeoutError"),
@@ -30,7 +29,6 @@ _TRANSPORT_ERRORS = {
         "PostgresConnectionError",
         "TooManyConnectionsError",
     ),
-    "broadcaster": ("BroadcastDisconnected",),
     "redis.exceptions": ("ConnectionError", "TimeoutError"),
 }
 
@@ -41,7 +39,7 @@ def is_transport_error(error: Exception) -> bool:
     if isinstance(error, OSError) or getattr(error, "retriable", False):
         return True
     return any(
-        isinstance(error, getattr(sys.modules[module], name, ()))
+        isinstance(error, getattr(sys.modules[module], name))
         for module, names in _TRANSPORT_ERRORS.items()
         if module in sys.modules
         for name in names

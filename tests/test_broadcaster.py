@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any, Self, cast
 import aiokafka.errors
 import asyncio_redis.exceptions
 import asyncpg
-import broadcaster
 import pytest
 from broadcaster import Broadcast, Event
 from typing_extensions import override
@@ -627,8 +626,6 @@ def test_transport_errors_of_the_drivers(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(redis_errors, "ConnectionError", lost, raising=False)
     monkeypatch.setattr(redis_errors, "TimeoutError", type("Slow", (Exception,), {}), raising=False)
     monkeypatch.setitem(sys.modules, "redis.exceptions", redis_errors)
-    ended = type("BroadcastDisconnected", (Exception,), {})
-    monkeypatch.setattr(broadcaster, "BroadcastDisconnected", ended, raising=False)
     for error in [
         ConnectionResetError(),
         TimeoutError(),
@@ -640,7 +637,6 @@ def test_transport_errors_of_the_drivers(monkeypatch: pytest.MonkeyPatch) -> Non
         aiokafka.errors.KafkaTimeoutError(),
         asyncio_redis.exceptions.ConnectionLostError(None),
         lost(),
-        ended(),
     ]:
         assert is_transport_error(error), error
     for error in [
