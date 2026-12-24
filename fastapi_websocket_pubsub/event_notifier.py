@@ -47,6 +47,8 @@ class Subscription(BaseModel):
 
 
 Subscribers = dict[SubscriberId, list[Subscription]]
+# One set for all subscriptions, because pydantic's own takes half of the memory of each.
+_FIELDS_SET = {"id", "subscriber_id", "topic", "callback", "channel"}
 
 
 class EventNotifier:
@@ -161,6 +163,7 @@ class EventNotifier:
             callback=callback,
             channel=channel,
         )
+        object.__setattr__(subscription, "__pydantic_fields_set__", _FIELDS_SET)
         subscriptions.append(subscription)
         self._topics_held.setdefault(subscriber_id, {})[topic] = None
         return subscription

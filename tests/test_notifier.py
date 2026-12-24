@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import tracemalloc
 from typing import Any, cast
 
 import pytest
@@ -312,6 +313,25 @@ async def test_peers_joining_and_leaving_leave_nothing_behind() -> None:
         await notifier.unsubscribe(peer, [peer] if number % 2 else None)
         await notifier.unsubscribe(peer)
     assert {name: len(value) for name, value in vars(notifier).items()} == empty
+
+
+async def test_a_peer_with_many_topics_takes_little_memory() -> None:
+    """Released versions take about 900 bytes for a topic of a subscriber."""
+    notifier = EventNotifier()
+    channel = RpcChannel(RpcMethodsBase(), cast("Any", None))
+    topics = [f"topic-{number}" for number in range(2000)]
+
+    async def callback(_subscription: Subscription, _data: object) -> None:
+        pass
+
+    tracemalloc.start()
+    try:
+        subscriptions = await notifier.subscribe("peer", topics, callback, channel)
+        used, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(subscriptions) == 2000
+    assert used / 2000 < 1000
 
 
 async def test_peer_that_left_during_the_permission_check_is_not_subscribed() -> None:
