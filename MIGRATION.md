@@ -131,7 +131,8 @@ connected.
   the client why, and keep private details out of the reason. Any other exception refuses with a
   generic reason.
 - **A refused `publish(sync=False)`** closes the connection too.
-- `topics` from a client must be a list of strings, one string or nothing. Anything else is refused.
+- `topics` from a client must be a list of strings, one string or nothing. Anything else is refused,
+  and so is a topic with half of a surrogate pair, which no event could carry.
 - **Topic limits.** A client may hold 50,000 topics, and one call may name as many. A topic may have
   4,096 characters. A call past a limit is refused. Change the limits with
   `PubSubEndpoint(topic_limits=TopicLimits(max_topics=..., max_length=...))`. None turns one off.

@@ -59,6 +59,17 @@ async def test_topics_of_another_type_are_refused(
     assert checked == []
 
 
+@pytest.mark.parametrize("method", ["subscribe", "unsubscribe", "publish"])
+async def test_a_topic_that_no_message_can_carry_is_refused(
+    app: "FastAPI", uri: str, method: str
+) -> None:
+    endpoint = PubSubEndpoint(topic_limits=TopicLimits(max_topics=None, max_length=None))
+    endpoint.register_route(app)
+    async with open_peer(uri) as peer:
+        await peer.send(method, topics=["orders", "\ud800"])
+        assert await peer.closed() == (1008, "a topic must be valid Unicode text")
+
+
 async def test_one_string_is_one_topic(app: "FastAPI", uri: str) -> None:
     endpoint = PubSubEndpoint()
     endpoint.register_route(app)

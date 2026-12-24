@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 # Publications that one peer may have running at once.
 MAX_PUBLICATIONS = 100
 NOT_TOPICS = "'topics' must be a list of strings"
+NOT_TEXT = "a topic must be valid Unicode text"
 
 
 def parse_topics(topics: object, limits: "TopicLimits | None" = None) -> "TopicList":
@@ -33,7 +34,7 @@ def parse_topics(topics: object, limits: "TopicLimits | None" = None) -> "TopicL
 
     Args:
         topics: A list of topics, one topic, or None for no topics.
-        limits: The `topic_limits` of the notifier, or None to check only the type.
+        limits: The `topic_limits` of the notifier, or None to check only the type and text.
 
     Raises:
         RpcRefusedError: The value is anything else, or past a limit.
@@ -54,6 +55,11 @@ def parse_topics(topics: object, limits: "TopicLimits | None" = None) -> "TopicL
         if any(len(topic) > longest for topic in names):
             msg = f"a topic may have at most {longest} characters"
             raise RpcRefusedError(msg)
+    try:
+        "".join(names).encode()
+    except UnicodeEncodeError:
+        # JSON can escape half of a surrogate pair, but no event with it can be sent.
+        raise RpcRefusedError(NOT_TEXT) from None
     return list(dict.fromkeys(names))
 
 
