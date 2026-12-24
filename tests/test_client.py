@@ -592,3 +592,31 @@ async def test_a_client_refused_its_topics_is_not_ready(
         allowed.set()
         assert await ready
         assert client.is_ready()
+
+
+async def test_a_topic_added_while_connecting_is_subscribed(app: "FastAPI", uri: str) -> None:
+    subscribing = asyncio.Event()
+    proceed = asyncio.Event()
+
+    class Methods(RpcEventServerMethods):
+        @override
+        async def subscribe(self, topics: list[str] | None = None) -> bool:
+            subscribing.set()
+            await proceed.wait()
+            return await super().subscribe(topics)
+
+    endpoint = PubSubEndpoint(methods_class=Methods)
+    endpoint.register_route(app)
+    received = asyncio.Event()
+
+    async def receive(topic: str, data: object) -> None:
+        assert (topic, data) == ("late", 1)
+        received.set()
+
+    async with PubSubClient(["books"], ignore, server_uri=uri) as client:
+        await subscribing.wait()
+        await client.subscribe("late", receive)
+        proceed.set()
+        await client.wait_until_ready()
+        await endpoint.publish(["late"], 1)
+        await received.wait()
