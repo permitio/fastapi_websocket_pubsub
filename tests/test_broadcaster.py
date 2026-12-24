@@ -790,14 +790,18 @@ async def test_broadcasts_held_before_the_first_connection_are_sent(backbone: Ba
         assert hooks.calls == []
 
 
-async def test_publish_only_bridge_retries_on_its_own(backbone: Backbone) -> None:
+async def test_publish_only_bridge_retries_on_its_own(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture
+) -> None:
     bridge = make_bridge(backbone)
     backbone.cut()
+    # An endpoint closes this context after each event, so the retries go on without it.
     async with bridge.get_sharing_context():
         await publish(bridge, 1, 2)
-        attempts = backbone.attempts
-        await until(lambda: backbone.attempts > attempts + 1)
+    attempts = backbone.attempts
+    await until(lambda: backbone.attempts > attempts + 1)
     assert bridge.get_reader_task() is None
+    assert [record.levelname for record in caplog.records].count("WARNING") == 1
     backbone.restore()
     await until(lambda: backbone.sent_data() == [1, 2])
     await asyncio.sleep(0.05)

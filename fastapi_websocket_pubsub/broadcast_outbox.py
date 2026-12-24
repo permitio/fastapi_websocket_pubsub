@@ -236,7 +236,10 @@ class BroadcastOutbox:
     def _hold_all(self, error: Exception) -> None:
         self._hold_queue()
         self._failures += 1
-        get_logger("EventBroadcaster").warning(
+        logger = get_logger("EventBroadcaster")
+        # Retries go on until the broker is back, also after the bridge was closed.
+        log = logger.warning if self._failures == 1 else logger.info
+        log(
             f"Broadcasting failed {describe_outage(error)}. "
             f"Holding {len(self._queue)} broadcasts, dropped {self._dropped}"
         )
