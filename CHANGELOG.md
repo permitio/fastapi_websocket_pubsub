@@ -67,11 +67,11 @@ Moved broker drivers into optional extras, raised the minimum versions to Python
 | 0.1.12 | 2021-02-18 | Serialized broker publication and fixed mutable defaults. |
 | 0.1.11 | 2021-02-16 | Updated callbacks and recovery from reader errors. |
 | 0.1.10 | 2021-02-18 | Updated reconnect handling and its tests. |
-| 0.1.9 | 2021-02-18 | Supported delayed readiness events. |
+| 0.1.9 | 2021-02-12 | Supported delayed readiness events. |
 | 0.1.8 | 2021-02-12 | Created events on the running loop. |
-| 0.1.7 | 2021-02-18 | Supported calling the client run loop directly. |
+| 0.1.7 | 2021-02-11 | Supported calling the client run loop directly. |
 | 0.1.6 | 2021-02-10 | Exposed common types and integrated WebSocket RPC logging. |
-| 0.1.5 | 2021-02-18 | Packaged the standalone Pub/Sub library. |
+| 0.1.5 | 2021-02-08 | Packaged the standalone Pub/Sub library. |
 
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [migration]: MIGRATION.md
