@@ -288,10 +288,18 @@ test('Dependabot tracks the private tooling package outside the workflow directo
   const config = parse(readFileSync('.github/dependabot.yml', 'utf8')) as {
     updates: {
       'package-ecosystem': string;
-      directory: string;
+      directory?: string;
+      directories?: string[];
       ignore?: { 'dependency-name': string; 'update-types': string[] }[];
     }[];
   };
+  for (const update of config.updates) {
+    if (update['package-ecosystem'] === 'github-actions') continue;
+    for (const directory of update.directories ?? [update.directory]) {
+      assert.ok(directory);
+      assert.doesNotMatch(directory, /(?:^|\/)\.github(?:\/|$)/u);
+    }
+  }
   const npm = config.updates.find((entry) => entry['package-ecosystem'] === 'npm');
   assert.equal(npm?.directory, '/');
   assert.deepEqual(
@@ -304,5 +312,6 @@ test('Dependabot tracks the private tooling package outside the workflow directo
     devDependencies: { '@types/node': string };
   };
   assert.equal(pkg.private, true);
+  assert.equal(pkg.engines.node.split('.')[0], '26');
   assert.equal(pkg.devDependencies['@types/node'].split('.')[0], pkg.engines.node.split('.')[0]);
 });

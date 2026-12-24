@@ -35,6 +35,7 @@ async function weekly(changes: Record<string, string>) {
   const [message] = posted(recorded);
   assert.ok(message);
   assert.deepEqual(validatePayload(message), message);
+  assert.ok(message.text.includes(env.GITHUB_REPOSITORY));
   assert.match(JSON.stringify(message.blocks), /actions\/runs\/42/u);
   return message;
 }
@@ -48,6 +49,7 @@ test('even an old queue alone stays quiet', async () => {
 test('sort advisories worst first and flag an old queue', async () => {
   const message = await weekly({ AUDIT_FILE: join(fixtures, 'alert.json') });
   assert.match(message.text, /Security alert/u);
+  assert.match(message.text, /Weekly scan found issues in/u);
   const blocks = JSON.stringify(message.blocks);
   assert.match(blocks, /CRITICAL demo-plugin.*LOW demo-library/u);
   assert.match(blocks, /:warning: 3 open. Oldest is 8 days old/u);
@@ -61,6 +63,7 @@ test('moderate advisories and Gitleaks findings are notices', async () => {
     DEPENDABOT_OLDEST_DAYS: '',
   });
   assert.match(message.text, /Security notice/u);
+  assert.match(message.text, /Weekly scan found issues in/u);
   const blocks = JSON.stringify(message.blocks);
   assert.match(blocks, /MEDIUM demo-library/u);
   assert.match(blocks, /2 findings to review/u);
@@ -89,6 +92,7 @@ for (const [name, changes, expected] of [
   test(`${name} raises an alert`, async () => {
     const message = await weekly(changes);
     assert.match(message.text, /Security alert/u);
+    assert.match(message.text, /Weekly scan incomplete for/u);
     assert.ok(JSON.stringify(message.blocks).includes(`:x: ${expected}`));
     assert.doesNotMatch(JSON.stringify(message), /planted/u);
   });

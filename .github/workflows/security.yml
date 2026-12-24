@@ -239,7 +239,7 @@ jobs:
         env:
           WEBHOOK: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
           SECRET_NAME: PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL
-          TITLE: ':rotating_light: Security alert: the weekly security scan failed'
+          TITLE: ':rotating_light: Security alert: weekly scan failed for ${{ github.repository }}'
           DETAIL: >-
             The weekly security scan of ${{ github.repository }} (${{ github.ref_name }})
             could not post its results, so nothing is known about this week's scan.

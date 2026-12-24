@@ -143,8 +143,10 @@ export function buildWeeklyMessage(run: WeeklyRun): SlackPayload | null {
   const severe = findings.some(({ severity }) => severity === 'critical' || severity === 'high');
   const alert = incomplete || severe;
   const title = alert ? ':rotating_light: Security alert' : ':information_source: Security notice';
-  const summary = failed ? 'Weekly scan failed for' : 'Weekly security scan of';
-  const location = `${escapeMrkdwn(context.repo)} (${escapeMrkdwn(context.branch)})`;
+  let summary = 'Weekly scan found issues in';
+  if (failed) summary = 'Weekly scan failed for';
+  else if (incomplete) summary = 'Weekly scan incomplete for';
+  const location = `${codeSpan(context.repo)} (${escapeMrkdwn(context.branch)})`;
   const text = `${title} · ${summary} ${location}`;
   const fields = [
     `*pip-audit*\n${auditField(python)}`,

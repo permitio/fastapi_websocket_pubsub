@@ -127,7 +127,7 @@ jobs:
         env:
           WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
           SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
-          TITLE: ':rotating_light: Release notification failed'
+          TITLE: ':rotating_light: Release notification failed for ${{ github.repository }}'
           DETAIL: >-
             The release of ${{ github.repository }} (${{ github.ref_name }})
             could not post its results. Check the run and PyPI before retrying.
