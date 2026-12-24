@@ -100,5 +100,16 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - A `publish(sync=False)` that was accepted finishes even if its client disconnects.
 - An exception from a subscribe or unsubscribe hook closes the connection with status 1011.
 
+## Endpoint hooks
+
+- `PubSubEndpoint` accepts `connection_manager`, `delivery_limits` and `on_error`. Replace code
+  that assigned to `endpoint.endpoint.manager` or to private lists of the RPC endpoint.
+- `methods_class` may be any callable that takes the notifier and returns
+  `RpcEventServerMethods`. `endpoint.notify` calls `endpoint.publish`, so a subclass overrides
+  `publish` alone.
+- When a client disconnects, the endpoint calls `notifier.forget(subscriber_id, channel)`. A
+  notifier subclass that overrides `unsubscribe` to track clients that left must override
+  `forget` too.
+
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md

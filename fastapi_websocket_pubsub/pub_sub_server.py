@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +12,7 @@ from fastapi_websocket_pubsub.websocket_rpc_event_notifier import WebSocketRpcEv
 
 if TYPE_CHECKING:
     from fastapi import APIRouter, FastAPI
+    from fastapi_websocket_rpc import ConnectionManager
 
     from fastapi_websocket_pubsub.event_notifier import (
         EventCallback,
@@ -20,38 +21,57 @@ if TYPE_CHECKING:
         Topic,
         TopicList,
     )
+    from fastapi_websocket_pubsub.websocket_rpc_event_notifier import DeliveryLimits
 
-ChannelCallback = Callable[[RpcChannel], Awaitable[None]]
+ChannelCallback = Callable[[RpcChannel], Awaitable[object]]
+ChannelErrorCallback = Callable[[RpcChannel, Exception], Awaitable[object]]
 
 
 class PubSubEndpoint:
     """Bridge FastAPI clients, local subscriptions and an optional external broadcaster.
 
     Args:
-        methods_class: Optional subclass providing the PubSub RPC methods.
+        methods_class: Subclass of RpcEventServerMethods, or any callable that takes the notifier
+            and returns such methods, for example a functools.partial.
         notifier: Shared local event notifier.
         broadcaster: Broadcast service URL or an existing bridge to the same notifier.
-        on_connect: Hooks to run when a channel connects.
-        on_disconnect: Hooks to run when a channel closes.
+        on_connect: Hooks to run when a channel connects. One that raises RpcRefusedError closes
+            the connection with its reason.
+        on_disconnect: Hooks to run when a channel closes. The channel's close_code and
+            close_reason say why.
+        on_error: Hooks to run with the channel and the exception when a request fails.
+        connection_manager: Accepts and tracks the WebSocket connections.
+        delivery_limits: What a slow peer may leave unacknowledged. Configure the limits on the
+            notifier instead when passing one.
         rpc_channel_get_remote_id: Request the peer's ID during RPC connection setup.
         ignore_broadcaster_disconnected: Keep local clients connected if the reader stops.
         endpoint: Preconfigured RPC endpoint with default methods or RpcEventServerMethods.
+
+    Raises:
+        ValueError: Two arguments configure the same thing differently.
+        TypeError: methods_class returned something other than RpcEventServerMethods.
     """
 
     def __init__(
         self,
-        methods_class: type[RpcEventServerMethods] | None = None,
+        methods_class: "Callable[[EventNotifier], RpcEventServerMethods] | None" = None,
         notifier: "EventNotifier | None" = None,
         broadcaster: EventBroadcaster | str | None = None,
-        on_connect: list[ChannelCallback] | None = None,
-        on_disconnect: list[ChannelCallback] | None = None,
+        on_connect: Iterable[ChannelCallback] | None = None,
+        on_disconnect: Iterable[ChannelCallback] | None = None,
         *,
+        on_error: Iterable[ChannelErrorCallback] | None = None,
+        connection_manager: "ConnectionManager | None" = None,
+        delivery_limits: "DeliveryLimits | None" = None,
         rpc_channel_get_remote_id: bool = False,
         ignore_broadcaster_disconnected: bool = True,
         endpoint: WebsocketRPCEndpoint | None = None,
     ) -> None:
+        if endpoint is not None and connection_manager is not None:
+            msg = "Cannot override connection_manager on an already configured endpoint"
+            raise ValueError(msg)
         self.endpoint = endpoint or WebsocketRPCEndpoint(
-            rpc_channel_get_remote_id=rpc_channel_get_remote_id
+            manager=connection_manager, rpc_channel_get_remote_id=rpc_channel_get_remote_id
         )
         existing = self.endpoint.methods
         if isinstance(broadcaster, EventBroadcaster):
@@ -59,6 +79,11 @@ class PubSubEndpoint:
                 msg = "The broadcaster and endpoint must share a notifier"
                 raise ValueError(msg)
             notifier = broadcaster.notifier
+        if delivery_limits is not None and (
+            notifier is not None or isinstance(existing, RpcEventServerMethods)
+        ):
+            msg = "Set delivery_limits on the notifier that is already configured"
+            raise ValueError(msg)
         if isinstance(existing, RpcEventServerMethods):
             if methods_class is not None:
                 msg = "Cannot override methods_class on an already configured endpoint"
@@ -69,8 +94,11 @@ class PubSubEndpoint:
             self.methods = existing
         elif type(existing) is RpcMethodsBase:
             self.methods = (methods_class or RpcEventServerMethods)(
-                notifier or WebSocketRpcEventNotifier()
+                notifier if notifier is not None else WebSocketRpcEventNotifier(delivery_limits)
             )
+            if not isinstance(self.methods, RpcEventServerMethods):
+                msg = "methods_class must return RpcEventServerMethods"
+                raise TypeError(msg)
             self.endpoint.methods = self.methods
         else:
             msg = "The RPC endpoint must use default methods or RpcEventServerMethods"
@@ -81,18 +109,9 @@ class PubSubEndpoint:
             if isinstance(broadcaster, str)
             else broadcaster
         )
-        # RPC 0.1.29 only exposes hook lists on the endpoint, with no public registration API.
-        # Its annotations say Coroutine but RPC calls each item as a function.
-        connects = self.endpoint._on_connect or []  # noqa: SLF001
-        self.endpoint._on_connect = [  # noqa: SLF001  # ty: ignore[invalid-assignment]
-            *connects,
-            *(on_connect or []),
-        ]
-        self.endpoint._on_disconnect = [  # noqa: SLF001  # ty: ignore[invalid-assignment]
-            self.on_disconnect,
-            *(self.endpoint._on_disconnect or []),  # noqa: SLF001
-            *(on_disconnect or []),
-        ]
+        self.endpoint.register_connect_handler(on_connect or ())
+        self.endpoint.register_disconnect_handler([self.on_disconnect, *(on_disconnect or ())])
+        self.endpoint.register_error_handler(on_error or ())
         self._id = self.notifier.gen_subscriber_id()
         self._subscriber_id = self.notifier.gen_subscriber_id()
         self._ignore_broadcaster_disconnected = ignore_broadcaster_disconnected
@@ -115,14 +134,16 @@ class PubSubEndpoint:
             async with self.broadcaster.get_sharing_context():
                 await self.notifier.notify(topics, data, notifier_id=self._id)
 
-    notify = publish
+    async def notify(self, topics: "TopicList | Topic", data: object = None) -> None:
+        """Publish an event. A subclass that overrides publish changes this method too."""
+        await self.publish(topics, data)
 
     async def on_disconnect(self, channel: RpcChannel) -> None:
         """Release subscriptions owned by the disconnected client."""
-        subscriber = channel.id
-        if self.methods.use_remote_id:
-            subscriber = await channel.get_other_channel_id() or subscriber
-        await self.notifier.unsubscribe(subscriber)
+        # Asking the channel for its remote ID here could wait for a peer that is gone.
+        methods = channel.methods
+        served = isinstance(methods, RpcEventServerMethods)
+        await self.notifier.forget(methods.subscriber_id if served else channel.id, channel)
 
     async def main_loop(
         self, websocket: WebSocket, client_id: str | None = None, **kwargs: Any

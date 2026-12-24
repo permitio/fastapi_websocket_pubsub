@@ -2,18 +2,27 @@
 
 import asyncio
 import gc
+import json
+from functools import partial
 from typing import TYPE_CHECKING
 
 import pytest
 from fastapi_websocket_rpc import (
+    ConnectionManager,
+    RpcMethodsBase,
     RpcRefusedError,
+    WebsocketRPCEndpoint,
 )
 from typing_extensions import override
-from wire_peer import open_peer
+from websockets.asyncio.client import connect
+from wire_peer import Peer, open_peer
 
 from fastapi_websocket_pubsub import (
+    DeliveryLimits,
     EventNotifier,
     PubSubEndpoint,
+    RpcEventServerMethods,
+    parse_topics,
 )
 
 if TYPE_CHECKING:
@@ -267,3 +276,153 @@ async def test_subscriptions_end_with_their_channel(app: "FastAPI", uri: str) ->
         await closing
         await peer.closed()
     assert endpoint.notifier.topics_of(channels[0].id) == set()
+
+
+async def test_hooks_run_with_the_channel_and_why_it_closed(app: "FastAPI", uri: str) -> None:
+    calls: asyncio.Queue[tuple[object, ...]] = asyncio.Queue()
+
+    async def on_connect(channel: "RpcChannel") -> None:
+        calls.put_nowait(("connect", channel.id))
+
+    async def on_error(channel: "RpcChannel", error: Exception) -> None:
+        calls.put_nowait(("error", channel.id, type(error)))
+
+    async def on_disconnect(channel: "RpcChannel") -> None:
+        calls.put_nowait(("disconnect", channel.id, channel.close_code, channel.close_reason))
+
+    endpoint = PubSubEndpoint(
+        on_connect=[on_connect], on_disconnect=[on_disconnect], on_error=[on_error]
+    )
+    endpoint.register_route(app)
+    async with open_peer(uri) as peer, asyncio.timeout(5):
+        kind, channel_id = await calls.get()
+        assert kind == "connect"
+        await peer.send("subscribe", topics=7)
+        assert await calls.get() == ("error", channel_id, RpcRefusedError)
+        assert await calls.get() == ("disconnect", channel_id, 1008, NOT_TOPICS)
+
+
+async def test_on_connect_can_refuse_a_peer(app: "FastAPI", uri: str) -> None:
+    async def on_connect(_channel: "RpcChannel") -> None:
+        msg = "no more peers"
+        raise RpcRefusedError(msg, code=1013)
+
+    PubSubEndpoint(on_connect=[on_connect]).register_route(app)
+    async with open_peer(uri) as peer:
+        assert await peer.closed() == (1013, "no more peers")
+
+
+async def test_a_connection_manager_of_the_application_serves_the_endpoint(
+    app: "FastAPI", uri: str
+) -> None:
+    class Manager(ConnectionManager):
+        async def close_all(self) -> None:
+            for websocket in self.active_connections.copy():
+                await websocket.close(1012)
+
+    ended = asyncio.Event()
+
+    async def on_disconnect(_channel: "RpcChannel") -> None:
+        ended.set()
+
+    manager = Manager()
+    endpoint = PubSubEndpoint(connection_manager=manager, on_disconnect=[on_disconnect])
+    endpoint.register_route(app)
+    async with open_peer(uri) as peer:
+        assert await peer.call("ping") == "pong"
+        assert len(manager.active_connections) == 1
+        await manager.close_all()
+        assert (await peer.closed())[0] == 1012
+    async with asyncio.timeout(5):
+        await ended.wait()
+    assert manager.active_connections == []
+
+
+def test_one_thing_cannot_be_configured_twice() -> None:
+    rpc = WebsocketRPCEndpoint()
+    with pytest.raises(ValueError, match="connection_manager"):
+        PubSubEndpoint(endpoint=rpc, connection_manager=ConnectionManager())
+    with pytest.raises(ValueError, match="delivery_limits"):
+        PubSubEndpoint(notifier=EventNotifier(), delivery_limits=DeliveryLimits())
+    configured = WebsocketRPCEndpoint(RpcEventServerMethods(EventNotifier()))
+    with pytest.raises(ValueError, match="delivery_limits"):
+        PubSubEndpoint(endpoint=configured, delivery_limits=DeliveryLimits())
+
+
+async def test_delivery_limits_reach_the_delivery(app: "FastAPI", uri: str) -> None:
+    endpoint = PubSubEndpoint(delivery_limits=DeliveryLimits(max_pending=2))
+    endpoint.register_route(app)
+    # Without a reader this peer acknowledges nothing.
+    async with connect(uri) as socket:
+        await Peer(socket).send("subscribe", topics=["orders"])
+        reply = json.loads(await socket.recv())
+        assert reply["response"]["result"] is True
+        for number in range(4):
+            await endpoint.publish("orders", number)
+        async with asyncio.timeout(5):
+            await socket.wait_closed()
+
+
+class LimitedMethods(RpcEventServerMethods):
+    """Refuse calls naming too many topics."""
+
+    def __init__(self, event_notifier: EventNotifier, *, max_topics: int) -> None:
+        super().__init__(event_notifier)
+        self.max_topics = max_topics
+
+    @override
+    async def subscribe(self, topics: list[str] | str | None = None) -> bool:
+        names = parse_topics(topics)
+        if len(names) > self.max_topics:
+            msg = f"a call may name {self.max_topics} topics"
+            raise RpcRefusedError(msg)
+        return await super().subscribe(names)
+
+
+async def test_methods_may_come_from_a_partial(app: "FastAPI", uri: str) -> None:
+    endpoint = PubSubEndpoint(methods_class=partial(LimitedMethods, max_topics=2))
+    endpoint.register_route(app)
+    async with open_peer(uri) as peer:
+        assert await peer.call("subscribe", topics=["orders", "books", "books"]) is True
+        await endpoint.publish("books", 1)
+        assert await peer.event() == ("books", 1)
+        await peer.send("subscribe", topics=["orders", "books", "music"])
+        assert await peer.closed() == (1008, "a call may name 2 topics")
+
+
+def test_a_factory_must_return_server_methods() -> None:
+    with pytest.raises(TypeError, match="RpcEventServerMethods"):
+        PubSubEndpoint(methods_class=lambda _: RpcMethodsBase())  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize("reports_id", [False, True])
+async def test_a_peer_is_unsubscribed_whether_or_not_its_remote_id_arrived(
+    app: "FastAPI", uri: str, *, reports_id: bool
+) -> None:
+    released: asyncio.Queue[str] = asyncio.Queue()
+    held: list[tuple[str, list[str]]] = []
+
+    async def on_subscribe(subscriber_id: str, topics: list[str]) -> None:
+        held.append((subscriber_id, topics))
+
+    async def on_unsubscribe(subscriber_id: str, _topics: list[str]) -> None:
+        released.put_nowait(subscriber_id)
+
+    endpoint = PubSubEndpoint(
+        methods_class=partial(RpcEventServerMethods, rpc_channel_get_remote_id=True),
+        rpc_channel_get_remote_id=True,
+    )
+    endpoint.register_route(app)
+    endpoint.notifier.register_subscribe_event(on_subscribe)
+    endpoint.notifier.register_unsubscribe_event(on_unsubscribe)
+    async with open_peer(uri, channel_id="reported" if reports_id else None) as peer:
+        if reports_id:
+            assert await peer.call("subscribe", topics=["orders"]) is True
+        else:
+            await peer.send("subscribe", topics=["orders"])
+            await asyncio.sleep(0.05)
+    async with asyncio.timeout(5):
+        subscriber_id = await released.get()
+    assert held == ([("reported", ["orders"])] if reports_id else [])
+    assert (subscriber_id == "reported") is reports_id
+    assert not endpoint.notifier.topics_of("reported")

@@ -219,6 +219,19 @@ A client's `publish` replies when the event is handed to the delivery of every s
 and the callbacks of this server have run. It doesn't confirm that other clients received the
 event. With `sync=False` the reply comes right after the checks.
 
+### Add your own rules
+
+`PubSubEndpoint` takes the parts that an application may replace.
+
+| Argument | Use |
+| --- | --- |
+| `methods_class` | A subclass of `RpcEventServerMethods`, or a callable returning one, to check calls beyond their topics. Read topics through `parse_topics` before checking them. |
+| `notifier` | A subclass of `WebSocketRpcEventNotifier` to observe or change deliveries. |
+| `delivery_limits` | `DeliveryLimits` for the default notifier, to choose when a slow client is closed. |
+| `connection_manager` | A subclass of `ConnectionManager` from `fastapi_websocket_rpc` to track or close client connections. |
+| `on_connect`, `on_disconnect` | Lists of async functions called with the RPC channel. After a disconnect, `channel.close_code` and `channel.close_reason` say why. |
+| `on_error` | A list of async functions called with the channel and the exception of a failed call. |
+
 ## Test a checkout
 
 Development on `master` requires Python 3.11 or later. In a fresh terminal at the repository root,
