@@ -6,7 +6,7 @@ from fastapi_websocket_rpc import RpcMethodsBase, RpcRefusedError
 from typing_extensions import override
 
 from fastapi_websocket_pubsub.callbacks import run_callback
-from fastapi_websocket_pubsub.logger import get_logger
+from fastapi_websocket_pubsub.logger import describe_error, get_logger
 
 if TYPE_CHECKING:
     from fastapi_websocket_rpc import RpcChannel
@@ -154,8 +154,8 @@ class RpcEventServerMethods(RpcMethodsBase):
         self._publications.discard(task)
         self._publication_slots.release()
         if not task.cancelled() and (error := task.exception()) is not None:
-            get_logger("PubSubServer").warning(
-                f"Background publication failed ({type(error).__name__})"
+            get_logger("PubSubServer").error(
+                f"Background publication failed {describe_error(error, self.event_notifier.notify)}"
             )
 
     async def ping(self) -> str:

@@ -11,7 +11,7 @@ from typing_extensions import override
 
 from fastapi_websocket_pubsub.callbacks import run_callback
 from fastapi_websocket_pubsub.event_notifier import EventNotifier, SubscriberId, Subscription
-from fastapi_websocket_pubsub.logger import get_logger
+from fastapi_websocket_pubsub.logger import describe_error, get_logger
 
 # Enough to keep a distant peer busy, and a fixed number of tasks for one that is stuck.
 MAX_IN_FLIGHT = 32
@@ -205,7 +205,7 @@ class WebSocketRpcEventNotifier(EventNotifier):
                 self._close(peer, "the connection was lost")
                 return
             get_logger("EventNotifier").warning(
-                f"Delivery to peer {peer.channel.id} failed ({type(exc).__name__})"
+                f"Delivery to peer {peer.channel.id} failed {describe_error(exc, self.deliver)}"
             )
             self._settle(peer, message)
         else:
@@ -284,8 +284,8 @@ class WebSocketRpcEventNotifier(EventNotifier):
                 try:
                     await self.forget(subscriber_id, peer.channel)
                 except Exception as exc:  # noqa: BLE001 - unsubscribe hooks may raise anything.
-                    get_logger("EventNotifier").warning(
-                        f"Unsubscribe hook failed ({type(exc).__name__})"
+                    get_logger("EventNotifier").error(
+                        f"Unsubscribe hook failed {describe_error(exc, self.forget)}"
                     )
         finally:
             self._drop_record(peer)

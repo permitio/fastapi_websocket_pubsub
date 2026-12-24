@@ -16,7 +16,7 @@ from fastapi_websocket_pubsub.exceptions import (
     PubSubClientException,
     PubSubClientInvalidStateException,
 )
-from fastapi_websocket_pubsub.logger import get_logger
+from fastapi_websocket_pubsub.logger import describe_error, get_logger
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods
 
 if TYPE_CHECKING:
@@ -433,10 +433,10 @@ class PubSubClient:
             *(self._run_callback(callback, data=data, topic=topic) for callback in callbacks),
             return_exceptions=True,
         )
-        for result in results:
+        for callback, result in zip(callbacks, results, strict=True):
             if isinstance(result, BaseException):
-                get_logger("PubSubClient").warning(
-                    f"A topic callback failed ({type(result).__name__})"
+                get_logger("PubSubClient").error(
+                    f"A callback for topic {topic!r} failed {describe_error(result, callback)}"
                 )
 
     def start_client(

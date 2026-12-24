@@ -7,7 +7,7 @@ from fastapi_websocket_rpc.utils import gen_uid
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from fastapi_websocket_pubsub.callbacks import run_callback
-from fastapi_websocket_pubsub.logger import get_logger
+from fastapi_websocket_pubsub.logger import describe_error, get_logger
 
 ALL_TOPICS = "__EventNotifier_ALL_TOPICS__"
 SubscriberId = str
@@ -81,17 +81,17 @@ class EventNotifier:
             RpcRefusedError: A restriction denied the call.
         """
         names = [topics] if isinstance(topics, str) else topics
-        try:
-            for restriction in self._channel_restrictions:
+        for restriction in self._channel_restrictions:
+            try:
                 await run_callback(restriction, names, channel)
-        except RpcRefusedError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - application permission checks may raise.
-            get_logger("EventNotifier").warning(
-                f"Channel restriction denied a call ({type(exc).__name__})"
-            )
-            reason = "the server refused these topics"
-            raise RpcRefusedError(reason) from None
+            except RpcRefusedError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - permission checks may raise.
+                get_logger("EventNotifier").warning(
+                    f"Channel restriction denied a call {describe_error(exc, restriction)}"
+                )
+                reason = "the server refused these topics"
+                raise RpcRefusedError(reason) from None
 
     def topics_of(self, subscriber_id: SubscriberId) -> frozenset[Topic]:
         """Get the topics the subscriber holds now, empty for an unknown subscriber."""
@@ -263,8 +263,9 @@ class EventNotifier:
         try:
             await run_callback(self.deliver, subscription, data)
         except Exception as exc:  # noqa: BLE001 - arbitrary callback errors must be isolated.
-            get_logger("EventNotifier").warning(
-                f"Subscriber {subscriber_id!r} callback for {topic!r} failed ({type(exc).__name__})"
+            get_logger("EventNotifier").error(
+                f"Subscriber {subscriber_id!r} callback for {topic!r} failed "
+                f"{describe_error(exc, subscription.callback)}"
             )
 
     async def notify(

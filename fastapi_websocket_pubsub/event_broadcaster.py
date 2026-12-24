@@ -11,7 +11,7 @@ from pydantic import BaseModel, ValidationError
 from fastapi_websocket_pubsub.broadcast_outbox import BroadcastOutbox
 from fastapi_websocket_pubsub.callbacks import run_callback
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList
-from fastapi_websocket_pubsub.logger import get_logger
+from fastapi_websocket_pubsub.logger import describe_error, get_logger
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterable, Coroutine
@@ -242,8 +242,8 @@ class EventBroadcaster:
             try:
                 await run_callback(hook)
             except Exception as exc:  # noqa: BLE001 - one failing hook must not stop the others.
-                get_logger("EventBroadcaster").warning(
-                    f"Broadcaster hook failed ({type(exc).__name__})"
+                get_logger("EventBroadcaster").error(
+                    f"Broadcaster hook failed {describe_error(exc, hook)}"
                 )
 
     def _spawn(self, coroutine: "Coroutine[object, object, None]") -> asyncio.Task[None]:
@@ -285,8 +285,9 @@ class EventBroadcaster:
         try:
             await run_callback(self.notifier.notify, note.topics, note.data, notifier_id=self._id)
         except Exception as exc:  # noqa: BLE001 - a notifier subclass may raise anything.
-            get_logger("EventBroadcaster").warning(
-                f"Delivering a broadcast failed ({type(exc).__name__})"
+            get_logger("EventBroadcaster").error(
+                f"Delivering a broadcast on {note.topics} failed "
+                f"{describe_error(exc, self.notifier.notify)}"
             )
 
     def _reader_is_running(self) -> bool:
@@ -560,8 +561,9 @@ class EventBroadcaster:
         try:
             await run_callback(self.receive_broadcast, note)
         except Exception as exc:  # noqa: BLE001 - the reader outlives a failing override.
-            get_logger("EventBroadcaster").warning(
-                f"Receiving a broadcast failed ({type(exc).__name__})"
+            get_logger("EventBroadcaster").error(
+                f"Receiving a broadcast on {note.topics} failed "
+                f"{describe_error(exc, self.receive_broadcast)}"
             )
 
     @asynccontextmanager
