@@ -20,6 +20,16 @@ if TYPE_CHECKING:
 # What the drivers raise, besides OSError, for a lost connection or a server that cannot take
 # any message now, such as a standby after a failover. The drivers are optional.
 _TRANSPORT_ERRORS = {
+    "_pulsar": (
+        "BrokerMetadataError",
+        "BrokerPersistenceError",
+        "ConnectError",
+        "NotConnected",
+        "ReadError",
+        "ServiceUnitNotReady",
+        "Timeout",
+        "TooManyLookupRequestException",
+    ),
     "aiokafka.errors": ("KafkaTimeoutError",),
     "asyncpg.exceptions": (
         "InsufficientResourcesError",

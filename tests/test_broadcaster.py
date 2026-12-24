@@ -4,8 +4,10 @@ import random
 import re
 import secrets
 import socket
+import sys
 from contextlib import asynccontextmanager
 from functools import partial
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Self, cast
 
 import aiokafka.errors
@@ -1038,6 +1040,24 @@ async def test_cancelled_publisher_does_not_stop_the_broadcasts(backbone: Backbo
         release.set()
         await second
     assert backbone.sent_data() == [1, 2]
+
+
+def test_transport_errors_of_pulsar(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The extras of this package do not install the Pulsar client, so its module is made here.
+    transport = [
+        "BrokerMetadataError",
+        "BrokerPersistenceError",
+        "ConnectError",
+        "NotConnected",
+        "ReadError",
+        "ServiceUnitNotReady",
+        "Timeout",
+        "TooManyLookupRequestException",
+    ]
+    refusals = ["AuthorizationError", "InvalidTopicName", "MessageTooBig"]
+    errors = {name: type(name, (Exception,), {}) for name in transport + refusals}
+    monkeypatch.setitem(sys.modules, "_pulsar", SimpleNamespace(**errors))
+    assert [name for name in errors if is_transport_error(errors[name]())] == transport
 
 
 def test_transport_errors_of_the_drivers() -> None:
