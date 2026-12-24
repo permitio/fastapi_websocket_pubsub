@@ -263,6 +263,15 @@ A client's `publish` may name a `notifier_id`, and the subscriber with that ID d
 event. Subscriber IDs are random by default, so another client doesn't know them. If yours are
 not secret, override `publish` in the methods class and refuse the argument.
 
+### Limit the shutdown
+
+Uvicorn waits for open connections before it exits. A client that stopped reading can hold up the
+exit until that client goes away. Set a limit in seconds:
+
+```sh
+uvicorn server:app --timeout-graceful-shutdown 5
+```
+
 ### Add your own rules
 
 `PubSubEndpoint` takes the parts that an application may replace. The
