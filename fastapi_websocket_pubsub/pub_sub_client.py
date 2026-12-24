@@ -1,6 +1,6 @@
 import asyncio
 import random
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from functools import partial
@@ -109,7 +109,7 @@ class PubSubClient:
         topics: "TopicList | None" = None,
         callback: TopicCallback | None = None,
         methods_class: "Callable[[PubSubClient], RpcMethodsBase] | None" = None,
-        retry_config: dict[str, object] | Literal[False] | None = None,
+        retry_config: Mapping[str, object] | Literal[False] | None = None,
         keep_alive: float = 0,
         *,
         on_connect: Sequence[PubSubOnConnectCallback] | None = None,
@@ -121,7 +121,9 @@ class PubSubClient:
         self._methods = (methods_class or RpcEventClientMethods)(self)
         self._callbacks: dict[str, list[TopicCallback]] = {}
         self._connect_kwargs = kwargs
-        self._retry_config = retry_config
+        self._retry_config = (
+            dict(retry_config) if isinstance(retry_config, Mapping) else retry_config
+        )
         self._keep_alive = keep_alive
         self._on_connect = on_connect or []
         self._on_disconnect = on_disconnect or []

@@ -3,6 +3,8 @@
 from functools import partial
 from typing import TYPE_CHECKING, assert_type
 
+from fastapi_websocket_rpc import WebSocketRpcClient
+from tenacity import stop_after_attempt
 from typing_extensions import override
 
 from fastapi_websocket_pubsub import (
@@ -105,6 +107,9 @@ class Application:
             on_disconnect=disconnects,
         )
         await client.subscribe("refunds", self.on_order)
+        attempts = {"stop": stop_after_attempt(3)}
+        PubSubClient(retry_config=attempts)
+        PubSubClient(retry_config=WebSocketRpcClient.DEFAULT_RETRY_CONFIG)
         PubSubClient(methods_class=partial(ClientMethods, greeting="hi"), retry_config=False)
         PubSubClient(methods_class=lambda pubsub: ClientMethods(pubsub, greeting="hi"))
         assert_type(await client.wait_until_ready(), bool)
