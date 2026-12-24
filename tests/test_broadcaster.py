@@ -905,9 +905,18 @@ async def test_wire_format_matches_the_released_servers(backbone: Backbone) -> N
     assert backbone.published == [prefix + '{"id":1,"name":"é"}}', prefix + "null}"]
 
 
-async def test_url_that_can_never_work_is_not_retried() -> None:
-    bridge = EventBroadcaster("unknown://host", EventNotifier())
+@pytest.mark.parametrize("is_publish_only", [False, True])
+def test_url_that_can_never_work_is_refused_at_once(*, is_publish_only: bool) -> None:
     with pytest.raises(ValueError, match="Unsupported backend"):
+        EventBroadcaster("unknown://host", EventNotifier(), is_publish_only=is_publish_only)
+
+
+async def test_url_that_a_custom_transport_refuses_is_not_retried() -> None:
+    def refuse(url: str) -> Broadcast:
+        raise ValueError(url)
+
+    bridge = EventBroadcaster("unknown://host", EventNotifier(), broadcast_type=refuse)
+    with pytest.raises(ValueError, match="unknown"):
         await bridge.connect()
     assert bridge.get_reader_task() is None
     await bridge.close()

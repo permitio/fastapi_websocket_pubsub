@@ -85,6 +85,10 @@ class EventBroadcaster:
             behind a slow backbone, dropping the oldest first. 0 turns the buffer off.
         buffer_max_bytes: Bytes of serialized broadcasts to hold. 0 turns the buffer off too, it
             does not mean unlimited.
+
+    Raises:
+        ValueError: No backend supports the URL.
+        ImportError: The driver for the URL is not installed.
     """
 
     def __init__(
@@ -103,6 +107,9 @@ class EventBroadcaster:
         buffer_size: int = 10_000,
         buffer_max_bytes: int = 64 * 1024 * 1024,
     ) -> None:
+        if broadcast_type is None:
+            # A URL or an installation that can never work fails here, not at each retry.
+            Broadcast(broadcast_url)
         self.notifier = notifier
         self._broadcast_url = broadcast_url
         self._broadcast_type = broadcast_type or Broadcast
@@ -400,12 +407,11 @@ class EventBroadcaster:
         It returns after `operation_timeout` at the latest, and the attempt goes on.
 
         Raises:
-            ValueError: No backend supports the URL.
-            ImportError: The driver for the URL is not installed.
+            Exception: What a custom broadcast_type raises for the URL.
         """
         if self._subscription_task is not None and not self._subscription_task.done():
             return self._subscription_task
-        # A URL or an installation that can never work fails here instead of being retried.
+        # A URL that a custom type can never use fails here instead of being retried.
         self._broadcast_type(self._broadcast_url)
         attempted = asyncio.Event()
         self._subscription_task = self._spawn(self._run_reader(attempted))
