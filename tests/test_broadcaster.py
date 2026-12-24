@@ -251,7 +251,7 @@ async def test_broadcast_between_two_endpoints(app: "FastAPI", uri: str) -> None
 
     class ForwardingTransport(Broadcast):
         @override
-        async def publish(self, channel: str, message: object) -> None:
+        async def publish(self, channel: str, message: str) -> None:
             target = destination.listening_broadcast_channel
             if target is None:
                 pytest.fail("No active broadcast receiver")
