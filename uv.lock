@@ -821,7 +821,7 @@ wheels = [
 [[package]]
 name = "permit-broadcaster"
 version = "1.0.0"
-source = { git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience#349ae93c988df5528a1b2dc7e6140de921581952" }
+source = { git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience#89c7e68bc2e70f66f7c79778fccc680bed034b09" }
 dependencies = [
     { name = "typing-extensions", marker = "python_full_version < '3.12'" },
 ]
