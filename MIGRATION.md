@@ -113,5 +113,17 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - With `ignore_broadcaster_disconnected=False`, clients are closed with status 1013 when the
   broadcast reader ends. Before, the connection ended without a close frame.
 
+### Client lifecycle
+
+- Cancelling the task that runs a client ends it in every phase. Version 1.0.1 retried a
+  cancelled connection attempt.
+- `await client.disconnect()` also ends a pending connection attempt and the wait before the
+  next one. It no longer raises the error of a client that failed or was cancelled. Use
+  `await client.wait_until_done()` to get that error.
+- `disconnect()` returns at once when a callback calls it. The client then cancels its running
+  connect and topic callbacks, and waits for the disconnect callbacks.
+- A connect callback is cancelled when its connection closes or when another connect callback
+  fails. Handle `asyncio.CancelledError` in a `finally` block when it holds resources.
+
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md

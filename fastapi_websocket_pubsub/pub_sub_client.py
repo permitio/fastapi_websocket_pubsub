@@ -1,6 +1,8 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from contextvars import ContextVar
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 
 from fastapi_websocket_rpc import RpcChannel, WebSocketRpcClient
@@ -24,6 +26,11 @@ logger = get_logger("PubSubClient")
 
 PubSubOnConnectCallback = Callable[["PubSubClient", RpcChannel], Awaitable[None]]
 DisconnectCallback = Callable[[RpcChannel], Awaitable[None]]
+
+# The callbacks that the current task runs in, or was started by.
+_enclosing_callbacks: ContextVar[frozenset[object]] = ContextVar(
+    "_enclosing_callbacks", default=frozenset()
+)
 
 
 class TopicCallback(Protocol):
@@ -81,6 +88,7 @@ class PubSubClient:
         self._disconnect_signal = asyncio.Event()
         self._ready_event = asyncio.Event()
         self._rpc_channel: RpcChannel | None = None
+        self._running_callbacks: set[object] = set()
         if topics is not None and topics:
             if callback is None:
                 msg = "Specify a callback for the initial subscription topics"
@@ -113,29 +121,58 @@ class PubSubClient:
         await self.disconnect()
 
     async def disconnect(self) -> None:
-        """Stop reconnecting and wait for the RPC transport to close."""
+        """Stop the client in any phase, and wait until its connection is closed.
+
+        It does not raise when the client was never started, was cancelled or has failed:
+        wait_until_done raises the failure. A callback may call it too. The call then returns
+        at once, because the client cancels its callbacks before it ends.
+        """
         self._disconnect_signal.set()
-        try:
-            await self.wait_until_done()
-        finally:
-            self._run_task = None
+        if not self._running_callbacks.isdisjoint(_enclosing_callbacks.get()):
+            return
+        task = self._run_task
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+            if self._run_task is task:
+                self._run_task = None
 
     async def run(self, uri: str, *, wait_on_reader: bool = True) -> None:
-        """Reconnect after a remote disconnect until stopped or cancelled."""
-        while not self._disconnect_signal.is_set():
+        """Reconnect after a remote disconnect until stopped or cancelled.
+
+        Cancelling it, or calling disconnect, ends it in any phase: while it connects, waits
+        to connect again, runs the connect callbacks or reads.
+        """
+        if self._disconnect_signal.is_set():
+            return
+        connections = asyncio.create_task(self._reconnect(uri, wait_on_reader=wait_on_reader))
+        stopped = asyncio.create_task(self._disconnect_signal.wait())
+        try:
+            await asyncio.wait({connections, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            if connections.done():
+                connections.result()
+        finally:
+            connections.cancel()
+            stopped.cancel()
+            await asyncio.gather(connections, stopped, return_exceptions=True)
+
+    async def _reconnect(self, uri: str, *, wait_on_reader: bool) -> None:
+        while True:
             client = WebSocketRpcClient(
                 uri,
                 self._methods,
                 retry_config=self._retry_config,
                 keep_alive=self._keep_alive,
                 on_connect=[self._primary_on_connect],
-                on_disconnect=self._on_disconnect,
+                on_disconnect=[
+                    self._primary_on_disconnect,
+                    *(partial(self._run_callback, callback) for callback in self._on_disconnect),
+                ],
                 **self._connect_kwargs,
             )
             try:
                 async with client:
                     if wait_on_reader:
-                        await self._wait_for_disconnect(client)
+                        await client.wait_on_reader()
                     else:
                         await self._disconnect_signal.wait()
             except InvalidStatus:
@@ -144,29 +181,38 @@ class PubSubClient:
                 if self._retry_config is False:
                     raise
                 logger.info("Reconnecting after %s", type(exc).__name__)
-            finally:
-                self._ready_event.clear()
-                self._rpc_channel = None
-
-    async def _wait_for_disconnect(self, client: WebSocketRpcClient) -> None:
-        reader = asyncio.create_task(client.wait_on_reader())
-        stopped = asyncio.create_task(self._disconnect_signal.wait())
-        try:
-            done, _ = await asyncio.wait([reader, stopped], return_when=asyncio.FIRST_COMPLETED)
-            if reader in done:
-                await reader
-        finally:
-            # Both tasks belong to this connection. Join them even on outer cancellation.
-            for task in (reader, stopped):
-                task.cancel()
-            await asyncio.gather(reader, stopped, return_exceptions=True)
 
     async def _primary_on_connect(self, channel: RpcChannel) -> None:
         self._rpc_channel = channel
         if self._callbacks:
             await channel.call("subscribe", {"topics": list(self._callbacks)})
         self._ready_event.set()
-        await asyncio.gather(*(callback(self, channel) for callback in self._on_connect))
+        callbacks = [
+            asyncio.create_task(self._run_callback(callback, self, channel))
+            for callback in self._on_connect
+        ]
+        try:
+            await asyncio.gather(*callbacks)
+        finally:
+            for task in callbacks:
+                task.cancel()
+            await asyncio.gather(*callbacks, return_exceptions=True)
+
+    async def _primary_on_disconnect(self, _channel: RpcChannel) -> None:
+        self._ready_event.clear()
+        self._rpc_channel = None
+
+    async def _run_callback(
+        self, callback: Callable[..., Awaitable[None]], *args: object, **kwargs: object
+    ) -> None:
+        """Await a callback, marked so that disconnect does not wait for its own caller."""
+        marker = object()
+        self._running_callbacks.add(marker)
+        _enclosing_callbacks.set(_enclosing_callbacks.get() | {marker})
+        try:
+            await callback(*args, **kwargs)
+        finally:
+            self._running_callbacks.discard(marker)
 
     def subscribe(
         self, topic: "Topic", callback: TopicCallback
@@ -220,7 +266,8 @@ class PubSubClient:
             for callback in self._callbacks.get(key, [])
         ]
         results = await asyncio.gather(
-            *(callback(data=data, topic=topic) for callback in callbacks), return_exceptions=True
+            *(self._run_callback(callback, data=data, topic=topic) for callback in callbacks),
+            return_exceptions=True,
         )
         for result in results:
             if isinstance(result, Exception):
