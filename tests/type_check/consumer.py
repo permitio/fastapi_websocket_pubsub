@@ -14,11 +14,15 @@ from fastapi_websocket_pubsub import (
     EventCallback,
     PendingDeliveries,
     PubSubClient,
+    PubSubClientException,
+    PubSubClientInvalidStateException,
     PubSubEndpoint,
+    PubSubException,
+    RpcEventClientMethods,
     Subscription,
+    SubscriptionsRefusedError,
     WebSocketRpcEventNotifier,
 )
-from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -115,3 +119,19 @@ class Application:
         assert_type(await client.wait_until_ready(), bool)
         client.start_client(uri)
         await client.disconnect()
+
+
+async def outcome(client: PubSubClient) -> str:
+    """Tell why a client stopped, with the exceptions of the package root."""
+    try:
+        await client.wait_until_ready()
+        await client.wait_until_done()
+    except SubscriptionsRefusedError:
+        return "refused"
+    except PubSubClientInvalidStateException:
+        return "stopped"
+    except PubSubClientException as error:
+        assert_type(error, PubSubClientException)
+        base: PubSubException = error
+        return str(base)
+    return "done"

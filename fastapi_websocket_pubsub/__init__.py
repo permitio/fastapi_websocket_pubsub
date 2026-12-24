@@ -15,9 +15,18 @@ from fastapi_websocket_pubsub.event_notifier import (
     Topic,
     TopicList,
 )
-from fastapi_websocket_pubsub.pub_sub_client import PubSubClient
+from fastapi_websocket_pubsub.exceptions import (
+    PubSubClientException,
+    PubSubClientInvalidStateException,
+    PubSubException,
+)
+from fastapi_websocket_pubsub.pub_sub_client import PubSubClient, SubscriptionsRefusedError
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
-from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods, parse_topics
+from fastapi_websocket_pubsub.rpc_event_methods import (
+    RpcEventClientMethods,
+    RpcEventServerMethods,
+    parse_topics,
+)
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     DeliveryLimits,
     PendingDeliveries,
@@ -34,11 +43,16 @@ __all__ = [
     "EventNotifier",
     "PendingDeliveries",
     "PubSubClient",
+    "PubSubClientException",
+    "PubSubClientInvalidStateException",
     "PubSubEndpoint",
+    "PubSubException",
+    "RpcEventClientMethods",
     "RpcEventServerMethods",
     "SubscriberId",
     "Subscription",
     "SubscriptionId",
+    "SubscriptionsRefusedError",
     "Topic",
     "TopicList",
     "WebSocketRpcEventNotifier",
