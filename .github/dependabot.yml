@@ -2,7 +2,8 @@ version: 2
 updates:
   - package-ecosystem: uv
     directory: /
-    versioning-strategy: increase
+    # Applications share these ranges, so a new version must not raise their lower bounds.
+    versioning-strategy: increase-if-necessary
     schedule: { interval: weekly, day: monday }
     cooldown: { default-days: 7, semver-major-days: 14 }
     open-pull-requests-limit: 5

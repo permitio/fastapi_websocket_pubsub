@@ -306,3 +306,11 @@ test('Dependabot tracks the private tooling package outside the workflow directo
   assert.equal(pkg.private, true);
   assert.equal(pkg.devDependencies['@types/node'].split('.')[0], pkg.engines.node.split('.')[0]);
 });
+
+test('Dependabot leaves the lower bounds of the published ranges alone', () => {
+  const { updates } = parse(readFileSync('.github/dependabot.yml', 'utf8')) as {
+    updates: { 'package-ecosystem': string; 'versioning-strategy'?: string }[];
+  };
+  const python = updates.find((entry) => entry['package-ecosystem'] === 'uv');
+  assert.equal(python?.['versioning-strategy'], 'increase-if-necessary');
+});
