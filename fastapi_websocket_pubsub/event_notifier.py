@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Annotated
 
 from fastapi_websocket_rpc import RpcChannel
@@ -15,7 +15,8 @@ SubscriberId = str
 SubscriptionId = str
 Topic = str
 TopicList = list[Topic]
-EventCallback = Callable[["Subscription", object], Awaitable[None]]
+# Called with a Subscription and the event data. The data type is up to the application.
+EventCallback = Callable[..., Awaitable[None]]
 SubscriptionCallback = Callable[[SubscriberId, TopicList], Awaitable[None]]
 ChannelRestriction = Callable[[TopicList, RpcChannel], Awaitable[None]]
 
@@ -64,6 +65,24 @@ class EventNotifier:
         """Register a check that can deny a subscription or publication by raising."""
         self._channel_restrictions.append(restriction_callback)
 
+    async def restrict(self, topics: TopicList | Topic, channel: RpcChannel) -> None:
+        """Run every channel restriction on the topics, as subscribe and notify do.
+
+        Args:
+            topics: The topics the peer names in its call.
+            channel: The connection of that peer.
+
+        Raises:
+            Exception: Whatever a restriction raises to deny the call.
+        """
+        names = [topics] if isinstance(topics, str) else list(topics)
+        for restriction in self._channel_restrictions:
+            await restriction(names, channel)
+
+    def topics_of(self, subscriber_id: SubscriberId) -> frozenset[Topic]:
+        """Get the topics the subscriber holds now, empty for an unknown subscriber."""
+        return frozenset(self._topics_held.get(subscriber_id, ()))
+
     async def subscribe(
         self,
         subscriber_id: SubscriberId,
@@ -89,8 +108,7 @@ class EventNotifier:
         """
         names = [topics] if isinstance(topics, str) else list(topics)
         if channel is not None:
-            for restriction in self._channel_restrictions:
-                await restriction(names, channel)
+            await self.restrict(names, channel)
             if channel.isClosed():
                 # Its disconnect handlers ran already, so nothing would remove the topics again.
                 return []
@@ -139,18 +157,48 @@ class EventNotifier:
         else:
             names = [topics] if isinstance(topics, str) else list(topics)
         known = [topic for topic in dict.fromkeys(names) if topic in held]
-        for topic in known:
-            del held[topic]
-            subscribers = self._topics[topic]
-            del subscribers[subscriber_id]
-            if not subscribers:
-                del self._topics[topic]
-        if not held:
-            self._topics_held.pop(subscriber_id, None)
+        self._release(subscriber_id, known)
         skipped = len(set(names)) - len(known)
         if skipped:
             logger.debug("Subscriber %s does not hold %d of the topics", subscriber_id, skipped)
         await self.trigger_events(self._on_unsubscribe_events, subscriber_id, names)
+
+    async def forget(self, subscriber_id: SubscriberId, channel: RpcChannel | None = None) -> None:
+        """Remove a subscriber that left, with everything kept for it.
+
+        Unsubscribe hooks run even when the subscriber held no topic.
+
+        Args:
+            subscriber_id: The subscriber that left.
+            channel: Remove only what this connection subscribed. A peer that connected again
+                under the same ID before its old connection ended keeps its new subscriptions.
+        """
+        released = self._release(
+            subscriber_id, list(self._topics_held.get(subscriber_id, ())), channel
+        )
+        await self.trigger_events(self._on_unsubscribe_events, subscriber_id, released)
+
+    def _release(
+        self, subscriber_id: SubscriberId, topics: TopicList, channel: RpcChannel | None = None
+    ) -> TopicList:
+        """Remove held topics, of one channel if given, and return those no longer held."""
+        held = self._topics_held.get(subscriber_id, {})
+        released = []
+        for topic in topics:
+            subscribers = self._topics[topic]
+            if channel is not None:
+                others = [sub for sub in subscribers[subscriber_id] if sub.channel is not channel]
+                if others:
+                    subscribers[subscriber_id] = others
+                    continue
+            del subscribers[subscriber_id]
+            if not subscribers:
+                del self._topics[topic]
+            del held[topic]
+            released.append(topic)
+        if not held:
+            self._topics_held.pop(subscriber_id, None)
+        return released
 
     @staticmethod
     async def trigger_events(
@@ -158,6 +206,20 @@ class EventNotifier:
     ) -> None:
         """Run lifecycle hooks concurrently after the subscription map changes."""
         await asyncio.gather(*(callback(subscriber_id, topics) for callback in event_callbacks))
+
+    async def deliver(self, subscription: Subscription, data: object) -> None:
+        """Send one event to one subscriber. Override it to observe or change every delivery.
+
+        Args:
+            subscription: The receiving subscription. A wildcard subscription names the topic
+                of this event.
+            data: The event data.
+
+        Raises:
+            Exception: Whatever the callback raises. The notifier handles it.
+        """
+        if subscription.callback is not None:
+            await subscription.callback(subscription, data)
 
     async def trigger_callback(
         self,
@@ -167,40 +229,15 @@ class EventNotifier:
         subscription: Subscription,
     ) -> None:
         """Deliver an event without letting an application callback block other subscribers."""
-        if subscription.callback is not None:
-            try:
-                await subscription.callback(subscription, data)
-            except Exception as exc:  # noqa: BLE001 - arbitrary callback errors must be isolated.
-                logger.warning(
-                    "Subscriber %s callback for %s failed (%s)",
-                    subscriber_id,
-                    topic,
-                    type(exc).__name__,
-                )
-
-    async def callback_subscribers(
-        self,
-        subscribers: Subscribers,
-        topic: Topic,
-        data: object,
-        notifier_id: SubscriberId | None = None,
-        *,
-        override_topic: bool = False,
-    ) -> None:
-        """Deliver to a snapshot of matching listeners, excluding the original sender."""
-        await asyncio.gather(
-            *(
-                self.trigger_callback(
-                    data,
-                    topic,
-                    subscriber_id,
-                    sub.model_copy(update={"topic": topic}) if override_topic else sub,
-                )
-                for subscriber_id, subscriptions in subscribers.items()
-                if subscriber_id != notifier_id
-                for sub in subscriptions
+        try:
+            await self.deliver(subscription, data)
+        except Exception as exc:  # noqa: BLE001 - arbitrary callback errors must be isolated.
+            logger.warning(
+                "Subscriber %s callback for %s failed (%s)",
+                subscriber_id,
+                topic,
+                type(exc).__name__,
             )
-        )
 
     async def notify(
         self,
@@ -209,26 +246,38 @@ class EventNotifier:
         notifier_id: SubscriberId | None = None,
         channel: RpcChannel | None = None,
     ) -> None:
-        """Check channel permissions, then deliver each topic to direct and wildcard listeners."""
-        names = [topics] if isinstance(topics, str) else topics
-        if channel is not None:
-            for restriction in self._channel_restrictions:
-                await restriction(names, channel)
+        """Check channel permissions, then deliver each topic to direct and wildcard listeners.
 
-        callbacks = []
-        for topic in names:
-            for key in dict.fromkeys((topic, ALL_TOPICS)):
-                snapshot = {
-                    identity: entries.copy()
-                    for identity, entries in self._topics.get(key, {}).items()
-                }
-                if snapshot:
-                    callbacks.append(
-                        self.callback_subscribers(
-                            snapshot, topic, data, notifier_id, override_topic=key == ALL_TOPICS
-                        )
-                    )
-        await asyncio.gather(*callbacks)
+        Args:
+            topics: The topics to publish on.
+            data: The event data.
+            notifier_id: The sender. Its own subscriptions do not get the event.
+            channel: The connection of the peer that publishes, for the channel restrictions.
+        """
+        names = [topics] if isinstance(topics, str) else list(topics)
+        if channel is not None:
+            await self.restrict(names, channel)
+        # A snapshot: callbacks may subscribe or unsubscribe.
+        receivers = [
+            subscription if key == topic else subscription.model_copy(update={"topic": topic})
+            for topic in names
+            for key in dict.fromkeys((topic, ALL_TOPICS))
+            for subscriber_id, subscriptions in self._topics.get(key, {}).items()
+            if subscriber_id != notifier_id
+            for subscription in subscriptions
+        ]
+        await self._dispatch(receivers, data)
+
+    async def _dispatch(self, receivers: Iterable[Subscription], data: object) -> None:
+        """Deliver one event to all receivers at the same time."""
+        await asyncio.gather(
+            *(
+                self.trigger_callback(
+                    data, subscription.topic, subscription.subscriber_id, subscription
+                )
+                for subscription in receivers
+            )
+        )
 
     def register_subscribe_event(self, callback: SubscriptionCallback) -> None:
         """Call the hook with subscriber ID and topics after a subscription."""

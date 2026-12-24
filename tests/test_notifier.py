@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import pytest
 from fastapi_websocket_rpc import (
@@ -9,12 +9,10 @@ from fastapi_websocket_rpc import (
     RpcUtilityMethods,
     WebsocketRPCEndpoint,
 )
+from typing_extensions import override
 
-from fastapi_websocket_pubsub import ALL_TOPICS, EventNotifier, PubSubEndpoint
+from fastapi_websocket_pubsub import ALL_TOPICS, EventNotifier, PubSubEndpoint, Subscription
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
-
-if TYPE_CHECKING:
-    from fastapi_websocket_pubsub import Subscription
 
 
 async def test_lifecycle_callbacks_are_reentrant() -> None:
@@ -28,7 +26,7 @@ async def test_lifecycle_callbacks_are_reentrant() -> None:
     async def unsubscribe(identity: str, topics: list[str]) -> None:
         changes.append((identity, topics))
 
-    async def receive(_subscription: "Subscription", _data: object) -> None:
+    async def receive(_subscription: Subscription, _data: object) -> None:
         pytest.fail("Unsubscribed callback was called")
 
     notifier.register_subscribe_event(subscribe)
@@ -45,13 +43,13 @@ async def test_slow_subscriber_does_not_delay_other_subscribers() -> None:
     release = asyncio.Event()
     received: list[tuple[str, object]] = []
 
-    async def slow(_subscription: "Subscription", _data: object) -> None:
+    async def slow(_subscription: Subscription, _data: object) -> None:
         await release.wait()
 
-    async def broken(_subscription: "Subscription", _data: object) -> None:
+    async def broken(_subscription: Subscription, _data: object) -> None:
         raise ValueError
 
-    async def fast(subscription: "Subscription", data: object) -> None:
+    async def fast(subscription: Subscription, data: object) -> None:
         received.append((subscription.topic, data))
         release.set()
 
@@ -66,7 +64,7 @@ async def test_wildcard_keeps_original_subscription_and_excludes_sender() -> Non
     notifier = EventNotifier()
     received: list[str] = []
 
-    async def receive(subscription: "Subscription", _data: object) -> None:
+    async def receive(subscription: Subscription, _data: object) -> None:
         received.append(subscription.topic)
 
     [subscription] = await notifier.subscribe("local", ALL_TOPICS, receive)
@@ -95,7 +93,7 @@ def test_existing_methods_and_notifier_are_preserved() -> None:
         PubSubEndpoint(endpoint=WebsocketRPCEndpoint(RpcUtilityMethods()))
 
 
-async def ignore(_subscription: "Subscription", _data: object) -> None:
+async def ignore(_subscription: Subscription, _data: object) -> None:
     pass
 
 
@@ -108,7 +106,7 @@ async def test_topic_named_twice_is_delivered_once() -> None:
     notifier = EventNotifier()
     received: list[object] = []
 
-    async def receive(_subscription: "Subscription", data: object) -> None:
+    async def receive(_subscription: Subscription, data: object) -> None:
         received.append(data)
 
     first = await notifier.subscribe("local", ["orders", "orders", "books"], receive)
@@ -123,10 +121,10 @@ async def test_two_callbacks_of_one_subscriber_are_each_called_once() -> None:
     notifier = EventNotifier()
     received: list[str] = []
 
-    async def first(_subscription: "Subscription", _data: object) -> None:
+    async def first(_subscription: Subscription, _data: object) -> None:
         received.append("first")
 
-    async def second(_subscription: "Subscription", _data: object) -> None:
+    async def second(_subscription: Subscription, _data: object) -> None:
         received.append("second")
 
     for callback in (first, second, first, second):
@@ -143,7 +141,7 @@ async def test_peer_subscribing_again_gets_each_message_once() -> None:
     received: list[int] = []
 
     async def subscribe(callback_id: int, channel: RpcChannel) -> None:
-        async def receive(_subscription: "Subscription", _data: object) -> None:
+        async def receive(_subscription: Subscription, _data: object) -> None:
             received.append(callback_id)
 
         await notifier.subscribe("peer", "orders", receive, channel)
@@ -167,7 +165,7 @@ async def test_unsubscribe_skips_unknown_topics_with_one_line(
     notifier = EventNotifier()
     received: list[str] = []
 
-    async def receive(subscription: "Subscription", _data: object) -> None:
+    async def receive(subscription: Subscription, _data: object) -> None:
         received.append(subscription.topic)
 
     async def clear(_identity: str, topics: list[str]) -> None:
@@ -230,7 +228,7 @@ async def test_peer_that_left_during_the_permission_check_is_not_subscribed() ->
     channel = rpc_channel()
     received: list[object] = []
 
-    async def receive(_subscription: "Subscription", data: object) -> None:
+    async def receive(_subscription: Subscription, data: object) -> None:
         received.append(data)
 
     async def check(_topics: list[str], channel: RpcChannel) -> None:
@@ -253,3 +251,74 @@ async def test_dumped_subscription_does_not_name_the_channel() -> None:
         "topic": "orders",
         "notifier_id": None,
     }
+
+
+async def test_restrictions_can_be_checked_without_a_call() -> None:
+    notifier = EventNotifier()
+    channel = rpc_channel()
+    checked: list[tuple[list[str], RpcChannel]] = []
+
+    async def check(topics: list[str], channel: RpcChannel) -> None:
+        checked.append((topics, channel))
+        if "private" in topics:
+            raise PermissionError
+
+    notifier.add_channel_restriction(check)
+    await notifier.restrict("orders", channel)
+    with pytest.raises(PermissionError):
+        await notifier.restrict(["orders", "private"], channel)
+    assert checked == [(["orders"], channel), (["orders", "private"], channel)]
+
+
+async def test_topics_of_a_subscriber() -> None:
+    notifier = EventNotifier()
+    await notifier.subscribe("local", ["orders", "books"], ignore)
+    held = notifier.topics_of("local")
+    await notifier.unsubscribe("local", "books")
+    assert held == {"orders", "books"}
+    assert notifier.topics_of("local") == {"orders"}
+    assert notifier.topics_of("unknown") == frozenset()
+
+
+async def test_forget_keeps_what_a_newer_connection_subscribed() -> None:
+    notifier = EventNotifier()
+    released: list[tuple[str, list[str]]] = []
+    received: list[str] = []
+
+    async def observe(identity: str, topics: list[str]) -> None:
+        released.append((identity, topics))
+
+    async def receive(subscription: "Subscription", _data: object) -> None:
+        received.append(subscription.topic)
+
+    notifier.register_unsubscribe_event(observe)
+    old, new = rpc_channel(), rpc_channel()
+    await notifier.subscribe("peer", ["orders", "books"], receive, old)
+    await notifier.subscribe("peer", ["orders"], receive, new)
+    await notifier.forget("peer", old)
+    await notifier.notify(["orders", "books"])
+    assert received == ["orders"]
+    await notifier.forget("peer", new)
+    await notifier.forget("peer")
+    assert notifier.topics_of("peer") == frozenset()
+    assert released == [("peer", ["books"]), ("peer", ["orders"]), ("peer", [])]
+
+
+async def test_subclass_observes_every_delivery() -> None:
+    delivered: list[tuple[str, str, object]] = []
+
+    class Observed(EventNotifier):
+        @override
+        async def deliver(self, subscription: Subscription, data: object) -> None:
+            await super().deliver(subscription, data)
+            delivered.append((subscription.subscriber_id, subscription.topic, data))
+
+    async def broken(_subscription: Subscription, _data: object) -> None:
+        raise ValueError
+
+    notifier = Observed()
+    await notifier.subscribe("direct", "orders", ignore)
+    await notifier.subscribe("wildcard", ALL_TOPICS, ignore)
+    await notifier.subscribe("broken", "orders", broken)
+    await notifier.notify("orders", 1)
+    assert sorted(delivered) == [("direct", "orders", 1), ("wildcard", "orders", 1)]

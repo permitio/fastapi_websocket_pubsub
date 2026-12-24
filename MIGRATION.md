@@ -50,6 +50,8 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - `EventNotifier.unsubscribe` skips topics the subscriber does not hold and leaves the caller's
   list unchanged. With no topics given, unsubscribe hooks get the topics that this subscriber
   held, where 1.0.1 passed every topic of the notifier.
+- A notifier subclass can use `restrict`, `topics_of` and `forget`, and override `deliver` to
+  observe or change each delivery. `callback_subscribers` is gone; override `deliver` instead.
 
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
