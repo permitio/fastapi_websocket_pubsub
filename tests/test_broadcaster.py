@@ -1,15 +1,13 @@
 import asyncio
 import random
-import sys
 from contextlib import asynccontextmanager
 from functools import partial
-from types import ModuleType
 from typing import TYPE_CHECKING, Any, Self, cast
 
 import aiokafka.errors
-import asyncio_redis.exceptions
 import asyncpg
 import pytest
+import redis.exceptions
 from broadcaster import Broadcast, Event
 from typing_extensions import override
 
@@ -620,12 +618,7 @@ async def test_cancelled_publisher_does_not_stop_the_broadcasts(backbone: Backbo
     assert backbone.sent_data() == [1, 2]
 
 
-def test_transport_errors_of_the_drivers(monkeypatch: pytest.MonkeyPatch) -> None:
-    redis_errors = ModuleType("redis.exceptions")
-    lost = type("ConnectionError", (Exception,), {})
-    monkeypatch.setattr(redis_errors, "ConnectionError", lost, raising=False)
-    monkeypatch.setattr(redis_errors, "TimeoutError", type("Slow", (Exception,), {}), raising=False)
-    monkeypatch.setitem(sys.modules, "redis.exceptions", redis_errors)
+def test_transport_errors_of_the_drivers() -> None:
     for error in [
         ConnectionResetError(),
         TimeoutError(),
@@ -635,8 +628,8 @@ def test_transport_errors_of_the_drivers(monkeypatch: pytest.MonkeyPatch) -> Non
         asyncpg.TooManyConnectionsError(),
         aiokafka.errors.KafkaConnectionError(),
         aiokafka.errors.KafkaTimeoutError(),
-        asyncio_redis.exceptions.ConnectionLostError(None),
-        lost(),
+        redis.exceptions.ConnectionError(),
+        redis.exceptions.TimeoutError(),
     ]:
         assert is_transport_error(error), error
     for error in [

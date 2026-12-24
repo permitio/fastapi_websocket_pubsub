@@ -22,7 +22,6 @@ logger = get_logger("EventBroadcaster")
 # What the drivers raise for a lost connection, besides OSError. The drivers are optional.
 _TRANSPORT_ERRORS = {
     "aiokafka.errors": ("KafkaTimeoutError",),
-    "asyncio_redis.exceptions": ("NotConnectedError", "TimeoutError"),
     "asyncpg.exceptions": (
         "InterfaceError",
         "OperatorInterventionError",
