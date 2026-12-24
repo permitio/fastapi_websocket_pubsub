@@ -19,7 +19,7 @@ from fastapi_websocket_pubsub import (
     PubSubEndpoint,
 )
 from fastapi_websocket_pubsub.broadcast_outbox import is_transport_error
-from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
+from fastapi_websocket_pubsub.event_broadcaster import MIN_SESSION_SECONDS, BroadcastNotification
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import WebSocketRpcEventNotifier
 
 if TYPE_CHECKING:
@@ -923,6 +923,20 @@ async def test_reader_gives_up_after_max_retries(backbone: Backbone, *, flapping
         backbone.restore()
         async with bridge:
             assert backbone.readers
+
+
+async def test_time_to_close_a_connection_does_not_count_as_a_session(backbone: Backbone) -> None:
+    class SlowToClose(FakeConnection):
+        @override
+        async def disconnect(self) -> None:
+            await asyncio.sleep(MIN_SESSION_SECONDS)
+            await super().disconnect()
+
+    backbone.flapping = True
+    bridge = make_bridge(backbone, SlowToClose, max_retries=1)
+    async with bridge:
+        await bridge.wait_until_done()
+        assert backbone.attempts == 1
 
 
 async def test_session_that_carried_a_message_resets_the_attempts(backbone: Backbone) -> None:

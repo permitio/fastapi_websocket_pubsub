@@ -441,8 +441,7 @@ class EventBroadcaster:
     async def _read_session(self, attempted: asyncio.Event) -> bool:
         """Subscribe once and read until the connection ends. Return whether the session held."""
         loop = asyncio.get_running_loop()
-        subscribed_at: float | None = None
-        received = False
+        subscribed = received = held = False
         try:
             async with (
                 self._connection() as channel,
@@ -450,6 +449,7 @@ class EventBroadcaster:
                 channel.subscribe(channel=self._channel) as subscriber,
             ):
                 limit.reschedule(None)
+                subscribed = True
                 subscribed_at = loop.time()
                 self._note_subscribed(channel)
                 attempted.set()
@@ -466,17 +466,16 @@ class EventBroadcaster:
                     limit.reschedule(loop.time() + self._operation_timeout)
                     self.listening_broadcast_channel = None
                 self._note_lost(cause)
+                # Taken before the connection is closed, which may take as long as a session.
+                lasted = loop.time() - subscribed_at
+                held = received or lasted >= max(self._backoff_max, MIN_SESSION_SECONDS)
         except Exception as exc:  # noqa: BLE001 - every failure is a failed attempt.
-            if subscribed_at is None:
+            if not subscribed:
                 # Never include the URL, user info or raw driver exception in logs.
                 get_logger("EventBroadcaster").warning(
                     f"Broadcast connection failed ({type(exc).__name__})"
                 )
-        if subscribed_at is None:
-            return False
-        return received or loop.time() - subscribed_at >= max(
-            self._backoff_max, MIN_SESSION_SECONDS
-        )
+        return held
 
     def _note_subscribed(self, channel: Broadcast) -> None:
         self.listening_broadcast_channel = channel
