@@ -199,7 +199,7 @@ connected.
   `buffer_size=0` to hold none.
 - **A slow broker can lose events.** When events wait for longer than `operation_timeout`, the
   same limits apply, and the oldest are dropped with one warning. Before that time, up to 4 times
-  both limits may wait, and at least 1,000 events and 4 MiB.
+  both limits may wait, and at least 1,000 events and 4 MiB, also with `buffer_size=0`.
 - **The end of the bridge can take longer.** When the last listener leaves, callbacks of server code
   that still handle events of other servers get `operation_timeout` seconds. The bridge then cancels
   them with one warning. Leaving the bridge waits for them, so do not close it from such a callback.
