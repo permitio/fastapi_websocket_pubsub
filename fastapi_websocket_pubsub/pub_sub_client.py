@@ -91,7 +91,11 @@ class _Backoff:
 
 def _server_name(uri: str) -> str:
     """Name the server in logs without the credentials, path and query of its URL."""
-    return urlsplit(uri).netloc.rpartition("@")[2]
+    parts = urlsplit(uri)
+    # The "@" belongs before the host, so this URL names no server for certain.
+    if "@" in parts.path + parts.query + parts.fragment:
+        return "the server"
+    return parts.netloc.rpartition("@")[2] or "the server"
 
 
 class PubSubClient:

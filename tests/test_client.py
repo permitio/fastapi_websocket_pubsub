@@ -610,6 +610,40 @@ async def test_a_connect_callback_that_fails_backs_off(
     assert any("KeyError" in message for message in warnings(caplog))
 
 
+async def test_an_ended_connection_is_logged_with_host_and_port(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    waits = Waits(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger="fastapi_ws_rpc")
+    async with closing_server(1011) as uri:
+        async with PubSubClient(server_uri=uri.replace("://", CREDENTIALS) + QUERY):
+            await waits.until(2)
+        assert f"Connected to {urlsplit(uri).netloc}" in caplog.messages
+    assert any("1011" in message for message in warnings(caplog))
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "ws://user:hunter2#x@localhost/pubsub",
+        "ws://user:hunter2/x@localhost/pubsub",
+        "ws://user:hunter2?x@localhost/pubsub",
+        "ws://user:x@hunter2#x@localhost/pubsub",
+        "user:hunter2@localhost/pubsub",
+        "localhost/pubsub?token=hunter2",
+    ],
+)
+async def test_a_malformed_url_is_called_the_server(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, uri: str
+) -> None:
+    waits = Waits(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger="fastapi_ws_rpc")
+    async with PubSubClient(server_uri=uri):
+        await waits.until(2)
+    assert len(warnings(caplog)) >= 2
+    assert "Connecting to the server again in 0.0s" in caplog.messages
+
+
 async def test_retry_config_false_makes_one_attempt() -> None:
     async with refusing_server(HTTPStatus.BAD_GATEWAY) as (uri, attempts):
         client = PubSubClient(retry_config=False)
