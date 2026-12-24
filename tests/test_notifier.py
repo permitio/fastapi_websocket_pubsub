@@ -82,7 +82,9 @@ async def test_callback_that_ends_as_cancelled_stops_nobody_else(
     await notifier.subscribe("local", "orders", receive)
     await notifier.notify("orders", 1)
     assert received == [1]
-    assert "Subscriber 'broken' callback for 'orders' failed (CallbackCancelledError)" in caplog.text
+    assert (
+        "Subscriber 'broken' callback for 'orders' failed (CallbackCancelledError)" in caplog.text
+    )
 
 
 async def test_names_are_quoted_in_log_lines(caplog: pytest.LogCaptureFixture) -> None:

@@ -390,9 +390,10 @@ async def test_hook_that_ends_as_cancelled_stops_no_recovery(
     backbone: Backbone, caplog: pytest.LogCaptureFixture
 ) -> None:
     bridge = make_bridge(backbone)
-    release = asyncio.Event()
+    started, release = asyncio.Event(), asyncio.Event()
 
     async def cancelled() -> None:
+        started.set()
         await release.wait()
         await await_a_cancelled_task()
 
@@ -400,7 +401,7 @@ async def test_hook_that_ends_as_cancelled_stops_no_recovery(
     hooks = Hooks(bridge)
     async with bridge:
         await reconnect(backbone)
-        await until(lambda: hooks.calls == ["lost"])
+        await started.wait()
         # The recovery that runs has to cover this gap too.
         await reconnect(backbone)
         release.set()
