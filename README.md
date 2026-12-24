@@ -16,7 +16,7 @@ credentials. It sends one order update, displays the topic and payload, then clo
 Install the [published package][pypi] in an empty directory with [uv][uv].
 
 ```sh
-uv venv --python 3.13
+uv venv --python 3.14
 source .venv/bin/activate
 uv pip install fastapi-websocket-pubsub uvicorn
 ```
@@ -95,6 +95,11 @@ to receive another event. Use Ctrl+C to stop the server.
   `await client.publish(["orders.shipped"], data={"order_id": 42})` to reach other subscribers.
 - **Change subscriptions.** Keep the client context open and call
   `await client.unsubscribe("orders.shipped")` when you no longer need that topic.
+- **Handle events in the server.** `await endpoint.subscribe("orders.shipped", callback)` calls
+  the async function `callback(subscription, data)` for each event. The topic is
+  `subscription.topic`.
+- **Receive every topic.** Subscribe a client or the endpoint to `ALL_TOPICS`, which you import from
+  `fastapi_websocket_pubsub`.
 - **Share events between processes.** Install the driver extra on every server and give each
   instance the same broker URL through `PubSubEndpoint(broadcaster=os.environ["BROADCAST_URL"])`.
   `endpoint.register_route(app)` and `await endpoint.main_loop(websocket)` both start the bridge.
@@ -104,6 +109,8 @@ to receive another event. Use Ctrl+C to stop the server.
 - **Protect the routes.** The example accepts local clients and publishers without authentication.
   Authenticate the WebSocket and HTTP routes, [authorize each publish and subscription][refuse],
   and use `wss://` for network connections. Choose topic names that don't expose personal data.
+- **Send credentials from a client.** `PubSubClient` passes options that it doesn't know to the
+  WebSocket client, for example `additional_headers={"Authorization": f"Bearer {token}"}`.
 
 | Server backend | Install in the active environment |
 | --- | --- |
@@ -124,7 +131,8 @@ again whenever the connection ends.
   A connection that lasted 60 seconds resets the wait. After it, a normal close reconnects at once.
 - **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to
   connect. The error of the last attempt ends the client, and `await client.wait_until_done()`
-  raises it. `retry_config=False` makes one attempt.
+  raises it. `retry_config=False` makes one attempt. With both, the client still connects again
+  after the server closes an open connection.
 - **Stopping.** `await client.disconnect()` stops the client in any phase. You can call it twice,
   after a failure and inside a callback. Cancelling the task that runs `client.run(uri)`
   stops the client too.
@@ -214,7 +222,8 @@ Both peers must agree on the wire format. Use default RPC methods or a subclass 
 
 A channel restriction checks the topics of every client subscription and publication before it
 takes effect. Raise `RpcRefusedError` to close the connection and tell the client why. Any other
-exception also refuses the call, with a generic reason.
+exception also refuses the call, with a generic reason. Allow the topics that a client may use,
+and refuse all others, `ALL_TOPICS` included.
 
 ```python
 from fastapi import FastAPI, WebSocket
@@ -253,7 +262,7 @@ event. With `sync=False` the reply comes right after the checks.
 | --- | --- |
 | `methods_class` | A subclass of `RpcEventServerMethods`, or a callable returning one, to check calls beyond their topics. Read topics through `parse_topics` before checking them. |
 | `notifier` | A subclass of `WebSocketRpcEventNotifier` to observe or change deliveries. |
-| `delivery_limits` | `DeliveryLimits` for the default notifier, to choose when a slow client is closed. |
+| `delivery_limits` | `DeliveryLimits` for the default notifier. By default a client is closed with status 1013 after 60 seconds without an acknowledgement, or when more than 64 MiB wait for one. |
 | `connection_manager` | A subclass of `ConnectionManager` from `fastapi_websocket_rpc` to track or close client connections. |
 | `on_connect`, `on_disconnect` | Lists of async functions called with the RPC channel. After a disconnect, `channel.close_code` and `channel.close_reason` say why. |
 | `on_error` | A list of async functions called with the channel and the exception of a failed call. |
