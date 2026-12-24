@@ -138,18 +138,26 @@ again whenever the connection ends.
 
 A channel carries **all** topics shared by a group of servers. Choose the same channel and URL
 for those servers. Clients still subscribe to individual topics such as `orders.shipped`.
-Use an explicit bridge when you want a channel other than the default `EventNotifier`.
+The default channel is named `EventNotifier`. Pass a bridge to use another one.
 
 ```python
 import os
 
-from fastapi_websocket_pubsub import EventBroadcaster, EventNotifier, PubSubEndpoint
+from fastapi_websocket_pubsub import (
+    EventBroadcaster,
+    PubSubEndpoint,
+    WebSocketRpcEventNotifier,
+)
 
-bridge = EventBroadcaster(os.environ["BROADCAST_URL"], EventNotifier(), channel="orders")
+bridge = EventBroadcaster(
+    os.environ["BROADCAST_URL"], WebSocketRpcEventNotifier(), channel="orders"
+)
 endpoint = PubSubEndpoint(broadcaster=bridge)
 ```
 
 Register this endpoint on the application as above. The endpoint shares the bridge's notifier.
+Use a `WebSocketRpcEventNotifier`, the default of an endpoint, so that a slow client doesn't hold
+up the others. A plain `EventNotifier` waits for every client.
 For a bridge managed separately, use `async with bridge:` or pair each `await bridge.connect()`
 with `await bridge.close()` in a `finally` block.
 
