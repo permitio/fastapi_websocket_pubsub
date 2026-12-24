@@ -204,7 +204,8 @@ async def test_message_does_not_overtake_those_waiting_to_be_sent() -> None:
 
 
 async def test_stuck_peer_gets_no_task_per_message() -> None:
-    notifier = WebSocketRpcEventNotifier(DeliveryLimits(reply_timeout=None))
+    limits = DeliveryLimits(reply_timeout=None, max_pending_bytes=None)
+    notifier = WebSocketRpcEventNotifier(limits)
     peer = await join(notifier, reading=False)
     before = len(asyncio.all_tasks())
     for number in range(1000):
@@ -243,6 +244,24 @@ async def test_slow_acknowledgements_reset_the_silence() -> None:
     async with asyncio.timeout(5):
         assert [await peer.received.get() for _ in range(12)] == list(range(12))
     assert not peer.isClosed()
+
+
+async def test_peer_that_goes_silent_after_an_acknowledgement_is_closed() -> None:
+    notifier = WebSocketRpcEventNotifier(DeliveryLimits(reply_timeout=SHORT))
+    peer = Peer(notifier, reading=False)
+
+    async def acknowledge_the_first(subscription: Subscription, data: object) -> None:
+        if data == 0:
+            await asyncio.sleep(SHORT / 2)
+        else:
+            await peer.acknowledge(subscription, data)
+
+    await notifier.subscribe(peer.id, "orders", acknowledge_the_first, peer)
+    await notifier.notify("orders", 0)
+    await notifier.notify("orders", 1)
+    async with asyncio.timeout(5):
+        await peer.wait_until_closed()
+    assert [code for code, _ in peer.closed_with] == [1013]
 
 
 async def test_peer_is_not_silent_while_nothing_is_pending() -> None:
@@ -284,6 +303,24 @@ async def test_peer_past_max_pending_bytes_is_closed() -> None:
     await notifier.notify("orders", 1)
     await drain()
     assert [code for code, _ in peer.closed_with] == [1013]
+
+
+async def test_acknowledged_data_no_longer_counts() -> None:
+    notifier = WebSocketRpcEventNotifier(DeliveryLimits(max_pending_bytes=2500))
+    peer = Peer(notifier, reading=False)
+
+    async def acknowledge_all_but_the_first(subscription: Subscription, data: object) -> None:
+        if data == 0:
+            await peer.acknowledge(subscription, data)
+
+    await notifier.subscribe(peer.id, "orders", acknowledge_all_but_the_first, peer)
+    # Two of them fit, and the first one stays pending.
+    for number in range(5):
+        await notifier.notify("orders", number)
+        await drain()
+    assert not peer.isClosed()
+    assert notifier.pending(peer).size == 1024 + len("orders") + 1
+    await peer.close()
 
 
 @pytest.mark.parametrize("limit", [0, -1])
