@@ -9,12 +9,8 @@ from pydantic import TypeAdapter
 from pydantic_core import from_json
 from typing_extensions import override
 
-from fastapi_websocket_pubsub.event_notifier import (
-    EventNotifier,
-    SubscriberId,
-    Subscription,
-    is_cancelled,
-)
+from fastapi_websocket_pubsub.callbacks import run_callback
+from fastapi_websocket_pubsub.event_notifier import EventNotifier, SubscriberId, Subscription
 from fastapi_websocket_pubsub.logger import get_logger
 
 # Enough to keep a distant peer busy, and a fixed number of tasks for one that is stuck.
@@ -191,12 +187,10 @@ class WebSocketRpcEventNotifier(EventNotifier):
 
     async def _send(self, peer: _Peer, message: _Message) -> None:
         try:
-            await self.deliver(message.subscription, message.data)
+            await run_callback(self.deliver, message.subscription, message.data)
         except TimeoutError:
             self._close_slow(peer, "no acknowledgement in time")
-        except (Exception, asyncio.CancelledError) as exc:
-            if is_cancelled(exc):
-                raise
+        except Exception as exc:  # noqa: BLE001 - arbitrary callback errors must be isolated.
             if peer.closing:
                 return
             if peer.channel.isClosed() or isinstance(exc, RpcChannelClosedException):

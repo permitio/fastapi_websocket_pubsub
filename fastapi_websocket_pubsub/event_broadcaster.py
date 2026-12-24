@@ -9,7 +9,8 @@ from fastapi_websocket_rpc.utils import gen_uid
 from pydantic import BaseModel, ValidationError
 
 from fastapi_websocket_pubsub.broadcast_outbox import BroadcastOutbox
-from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList, is_cancelled
+from fastapi_websocket_pubsub.callbacks import run_callback
+from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList
 from fastapi_websocket_pubsub.logger import get_logger
 
 if TYPE_CHECKING:
@@ -240,10 +241,8 @@ class EventBroadcaster:
     async def _run_hooks(hooks: Hooks) -> None:
         for hook in list(hooks.values()):
             try:
-                await hook()
-            except (Exception, asyncio.CancelledError) as exc:
-                if is_cancelled(exc):
-                    raise
+                await run_callback(hook)
+            except Exception as exc:  # noqa: BLE001 - one failing hook must not stop the others.
                 get_logger("EventBroadcaster").warning(
                     f"Broadcaster hook failed ({type(exc).__name__})"
                 )
@@ -285,7 +284,7 @@ class EventBroadcaster:
 
     async def _deliver(self, note: BroadcastNotification) -> None:
         try:
-            await self.notifier.notify(note.topics, note.data, notifier_id=self._id)
+            await run_callback(self.notifier.notify, note.topics, note.data, notifier_id=self._id)
         except Exception as exc:  # noqa: BLE001 - a notifier subclass may raise anything.
             get_logger("EventBroadcaster").warning(
                 f"Delivering a broadcast failed ({type(exc).__name__})"
@@ -526,10 +525,8 @@ class EventBroadcaster:
         if note.notifier_id == self._id:
             return
         try:
-            await self.receive_broadcast(note)
-        except (Exception, asyncio.CancelledError) as exc:
-            if is_cancelled(exc):
-                raise
+            await run_callback(self.receive_broadcast, note)
+        except Exception as exc:  # noqa: BLE001 - the reader outlives a failing override.
             get_logger("EventBroadcaster").warning(
                 f"Receiving a broadcast failed ({type(exc).__name__})"
             )

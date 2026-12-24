@@ -6,6 +6,7 @@ from fastapi_websocket_rpc import RpcChannel, RpcRefusedError
 from fastapi_websocket_rpc.utils import gen_uid
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
+from fastapi_websocket_pubsub.callbacks import run_callback
 from fastapi_websocket_pubsub.logger import get_logger
 
 ALL_TOPICS = "__EventNotifier_ALL_TOPICS__"
@@ -39,12 +40,6 @@ class Subscription(BaseModel):
 
 
 Subscribers = dict[SubscriberId, list[Subscription]]
-
-
-def is_cancelled(error: BaseException) -> bool:
-    """Whether an error cancels the current task, and not only what a callback waited for."""
-    task = asyncio.current_task()
-    return isinstance(error, asyncio.CancelledError) and (task is None or task.cancelling() > 0)
 
 
 class EventNotifier:
@@ -88,7 +83,7 @@ class EventNotifier:
         names = [topics] if isinstance(topics, str) else topics
         try:
             for restriction in self._channel_restrictions:
-                await restriction(names, channel)
+                await run_callback(restriction, names, channel)
         except RpcRefusedError:
             raise
         except Exception as exc:  # noqa: BLE001 - application permission checks may raise.
@@ -235,7 +230,9 @@ class EventNotifier:
         event_callbacks: list[SubscriptionCallback], subscriber_id: SubscriberId, topics: TopicList
     ) -> None:
         """Run lifecycle hooks concurrently after the subscription map changes."""
-        await asyncio.gather(*(callback(subscriber_id, topics) for callback in event_callbacks))
+        await asyncio.gather(
+            *(run_callback(callback, subscriber_id, topics) for callback in event_callbacks)
+        )
 
     async def deliver(self, subscription: Subscription, data: object) -> None:
         """Send one event to one subscriber. Override it to observe or change every delivery.
@@ -264,10 +261,8 @@ class EventNotifier:
         to see every delivery.
         """
         try:
-            await self.deliver(subscription, data)
-        except (Exception, asyncio.CancelledError) as exc:
-            if is_cancelled(exc):
-                raise
+            await run_callback(self.deliver, subscription, data)
+        except Exception as exc:  # noqa: BLE001 - arbitrary callback errors must be isolated.
             get_logger("EventNotifier").warning(
                 f"Subscriber {subscriber_id!r} callback for {topic!r} failed ({type(exc).__name__})"
             )

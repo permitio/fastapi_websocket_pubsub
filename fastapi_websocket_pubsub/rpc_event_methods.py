@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 from fastapi_websocket_rpc import RpcMethodsBase, RpcRefusedError
 from typing_extensions import override
 
+from fastapi_websocket_pubsub.callbacks import run_callback
 from fastapi_websocket_pubsub.logger import get_logger
 
 if TYPE_CHECKING:
@@ -144,7 +145,7 @@ class RpcEventServerMethods(RpcMethodsBase):
             return True
         await self.event_notifier.restrict(names, self.channel)
         await self._publication_slots.acquire()
-        task = asyncio.create_task(self.event_notifier.notify(names, data, sender))
+        task = asyncio.create_task(run_callback(self.event_notifier.notify, names, data, sender))
         self._publications.add(task)
         task.add_done_callback(self._publication_done)
         return True

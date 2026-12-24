@@ -593,6 +593,18 @@ async def test_a_connect_callback_that_fails_backs_off(
     assert any("KeyError" in message for message in warnings(caplog))
 
 
+async def test_a_topic_callback_that_ends_as_cancelled_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def cancelled(topic: str, data: object) -> None:
+        raise asyncio.CancelledError(topic, data)
+
+    client = PubSubClient(["books"], cancelled)
+    await client.trigger_topic("books", "hunter2")
+    [line] = warnings(caplog)
+    assert "failed (CallbackCancelledError)" in line
+
+
 async def test_retry_config_false_makes_one_attempt() -> None:
     async with refusing_server(HTTPStatus.BAD_GATEWAY) as (uri, attempts):
         client = PubSubClient(retry_config=False)

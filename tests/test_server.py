@@ -26,6 +26,7 @@ from fastapi_websocket_pubsub import (
     WebSocketRpcEventNotifier,
     parse_topics,
 )
+from fastapi_websocket_pubsub.exceptions import CallbackCancelledError
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -280,20 +281,44 @@ async def test_a_publisher_waits_while_100_of_its_background_publications_run(
     assert sorted(finished, key=str) == sorted([*range(250), "other"], key=str)
 
 
+async def test_hooks_of_the_notifier_that_end_as_cancelled_raise_an_error(
+    app: "FastAPI", uri: str
+) -> None:
+    endpoint = PubSubEndpoint()
+    endpoint.register_route(app)
+
+    async def cancelled(_topics: object, _peer: object) -> None:
+        raise asyncio.CancelledError
+
+    endpoint.notifier.register_subscribe_event(cancelled)
+    with pytest.raises(CallbackCancelledError):
+        await endpoint.subscribe("orders", cancelled)
+    endpoint.notifier.add_channel_restriction(cancelled)
+    async with open_peer(uri) as peer:
+        await peer.send("publish", topics=["orders"])
+        assert await peer.closed() == (1008, "the server refused these topics")
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ValueError("internal-detail"), "ValueError"),
+        (asyncio.CancelledError("internal-detail"), "CallbackCancelledError"),
+    ],
+)
 async def test_a_failed_background_publication_is_logged_by_type(
-    app: "FastAPI", uri: str, caplog: pytest.LogCaptureFixture
+    app: "FastAPI", uri: str, caplog: pytest.LogCaptureFixture, error: BaseException, expected: str
 ) -> None:
     class BrokenNotifier(EventNotifier):
         @override
         async def notify(self, *_args: object, **_kwargs: object) -> None:
-            msg = "internal-detail"
-            raise ValueError(msg)
+            raise error
 
     PubSubEndpoint(notifier=BrokenNotifier()).register_route(app)
     async with open_peer(uri) as peer:
         assert await peer.call("publish", topics=["orders"], data=1, sync=False) is True
         assert await peer.call("ping") == "pong"
-    assert "Background publication failed (ValueError)" in caplog.text
+    assert f"Background publication failed ({expected})" in caplog.text
     assert "internal-detail" not in caplog.text
 
 

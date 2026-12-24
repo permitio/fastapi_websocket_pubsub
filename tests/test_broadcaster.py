@@ -405,7 +405,7 @@ async def test_hook_that_ends_as_cancelled_stops_no_recovery(
         await reconnect(backbone)
         release.set()
         await until(lambda: hooks.calls.count("done") == 2)
-    assert "Broadcaster hook failed (CancelledError)" in caplog.text
+    assert "Broadcaster hook failed (CallbackCancelledError)" in caplog.text
 
 
 async def test_connection_lost_while_settling_is_the_same_outage(backbone: Backbone) -> None:

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from fastapi_websocket_rpc import RpcChannel, WebSocketRpcClient
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 
+from fastapi_websocket_pubsub.callbacks import run_callback
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS
 from fastapi_websocket_pubsub.exceptions import (
     PubSubClientException,
@@ -337,7 +338,7 @@ class PubSubClient:
         self._running_callbacks.add(marker)
         _enclosing_callbacks.set(_enclosing_callbacks.get() | {marker})
         try:
-            await callback(*args, **kwargs)
+            await run_callback(callback, *args, **kwargs)
         finally:
             self._running_callbacks.discard(marker)
 
