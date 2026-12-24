@@ -22,7 +22,8 @@ SERVER_REPLIES = [
     ("ping", {}, '"result":"pong","result_type":"str"'),
 ]
 CLIENT_REPLY = '"result":"None","result_type":"str"'
-# The RPC library marks its requests with this since 1.0. Its earlier releases ignore it.
+# With this field the RPC library asks for the value of a method without a return annotation,
+# since 1.0. Its earlier releases ignore the field and answer such a call with text.
 REQUEST_MARK = ',"typed_results":true'
 
 
