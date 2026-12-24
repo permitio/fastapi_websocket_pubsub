@@ -54,6 +54,12 @@ class _Outgoing:
     deadline: float
     # Set once it is sent, held or dropped, so its publisher stops waiting.
     settled: asyncio.Event = field(default_factory=asyncio.Event)
+    # Set once it is sent or dropped, so a replay is over.
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def finish(self) -> None:
+        self.settled.set()
+        self.done.set()
 
 
 # A client chooses its topics, and the length of a topic can be why the broker refuses it.
@@ -97,6 +103,8 @@ class BroadcastOutbox:
         self._max_bytes = max_bytes
         self._queue: deque[_Outgoing] = deque()
         self._queued_bytes = 0
+        # The last one queued, until the queue is sent.
+        self._newest: _Outgoing | None = None
         self._holding = False
         self._failures = 0
         self._dropped = 0
@@ -130,12 +138,23 @@ class BroadcastOutbox:
                     await outgoing.settled.wait()
 
     async def replay(self) -> None:
-        """Send everything that is held, and what is queued behind it, until a failure."""
-        # A sender that runs already may be stuck on a connection from before the outage.
-        if self._sender is not None:
-            await asyncio.wait({self._sender})
-        if self._queue:
-            await asyncio.wait({self._start_sender()})
+        """Send what is held, and return once that is sent or dropped, or after a failure.
+
+        What is queued behind it meanwhile is sent after it, in the background.
+        """
+        if self._newest is None:
+            return
+        done = asyncio.create_task(self._newest.done.wait())
+        try:
+            # A sender that runs already may be stuck on a connection from before the outage.
+            if self._sender is not None:
+                await asyncio.wait({done, self._sender}, return_when=asyncio.FIRST_COMPLETED)
+            if self._queue and not done.done():
+                await asyncio.wait(
+                    {done, self._start_sender()}, return_when=asyncio.FIRST_COMPLETED
+                )
+        finally:
+            done.cancel()
 
     def _start_sender(self) -> asyncio.Task[None]:
         # A task of its own: a publisher that is cancelled must not stop the others' broadcasts.
@@ -176,7 +195,7 @@ class BroadcastOutbox:
                     f"{str(outgoing.topics)[:MAX_TOPICS_LOGGED]} of {outgoing.size} bytes "
                     f"({type(exc).__name__}). Dropped"
                 )
-            outgoing.settled.set()
+            outgoing.finish()
         # No await since the queue was seen empty, so nothing was held behind it meanwhile.
         if self._holding or self._dropped:
             get_logger("EventBroadcaster").info(
@@ -204,13 +223,14 @@ class BroadcastOutbox:
         outgoing.settled.set()
         dropped = 0
         if self._max_entries <= 0 or outgoing.size > self._max_bytes:
+            outgoing.finish()
             dropped = 1
         else:
             while (
                 len(self._queue) >= self._max_entries
                 or self._queued_bytes + outgoing.size > self._max_bytes
             ):
-                self._pop_oldest()
+                self._pop_oldest().finish()
                 dropped += 1
             self._append(outgoing)
         if dropped and self._holding and not self._dropped:
@@ -225,7 +245,7 @@ class BroadcastOutbox:
         while self._queue[0].deadline <= now and (
             len(self._queue) > self._max_entries or self._queued_bytes > self._max_bytes
         ):
-            self._pop_oldest().settled.set()
+            self._pop_oldest().finish()
             if not self._dropped:
                 get_logger("EventBroadcaster").warning(
                     "The broker is too slow. Dropping broadcasts that do not fit in the buffer, "
@@ -235,6 +255,7 @@ class BroadcastOutbox:
 
     def _append(self, outgoing: _Outgoing) -> None:
         self._queue.append(outgoing)
+        self._newest = outgoing
         self._queued_bytes += outgoing.size
 
     def _pop_oldest(self) -> _Outgoing:
@@ -243,6 +264,7 @@ class BroadcastOutbox:
         return outgoing
 
     def _end_episode(self) -> None:
+        self._newest = None
         self._holding = False
         self._failures = 0
         self._dropped = 0

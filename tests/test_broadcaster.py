@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import random
 import re
 from contextlib import asynccontextmanager
@@ -570,6 +571,35 @@ async def test_held_broadcasts_are_sent_in_order_before_the_reconnect_hook(
     assert "Sent 4 held broadcasts" in caplog.text
     assert "private driver detail" not in caplog.text
     assert "hunter2" not in caplog.text
+
+
+async def test_reconnect_hook_does_not_wait_for_newer_broadcasts(backbone: Backbone) -> None:
+    class Slow(FakeConnection):
+        @override
+        async def publish(self, channel: str, message: str) -> None:
+            await asyncio.sleep(0.02)
+            await super().publish(channel, message)
+
+    bridge = make_bridge(backbone, Slow)
+    seen_by_hook: list[object] = []
+
+    async def hook() -> None:
+        seen_by_hook.extend(backbone.sent_data())
+
+    bridge.on_reconnect(hook)
+    async with bridge:
+        backbone.cut()
+        await publish(bridge, 1, 2)
+        backbone.restore()
+        # Faster than the backbone takes them, so the queue is never empty.
+        async with asyncio.timeout(5):
+            for number in itertools.count(3):
+                await publish(bridge, number)
+                await asyncio.sleep(0.001)
+                if seen_by_hook:
+                    break
+        assert seen_by_hook[:2] == [1, 2]
+        await until(lambda: number in backbone.sent_data())
 
 
 async def test_broadcasts_held_before_the_first_connection_are_sent(backbone: Backbone) -> None:
