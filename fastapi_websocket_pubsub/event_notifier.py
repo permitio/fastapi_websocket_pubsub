@@ -1,9 +1,10 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from typing import Annotated
 
 from fastapi_websocket_rpc import RpcChannel
 from fastapi_websocket_rpc.utils import gen_uid
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from fastapi_websocket_pubsub.logger import get_logger
 
@@ -20,13 +21,22 @@ ChannelRestriction = Callable[[TopicList, RpcChannel], Awaitable[None]]
 
 
 class Subscription(BaseModel):
-    """One subscriber's callback for a topic, identified independently of the subscriber."""
+    """One subscriber's callback for a topic, identified independently of the subscriber.
+
+    `channel` is the connection of the peer that subscribed, or None for a callback of this
+    server. It is never part of a dump, so it never reaches a peer.
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     id: SubscriptionId
     subscriber_id: SubscriberId
     topic: Topic
     callback: EventCallback | None = None
     notifier_id: str | None = None
+    channel: Annotated[RpcChannel | None, SkipValidation] = Field(
+        default=None, exclude=True, repr=False
+    )
 
 
 Subscribers = dict[SubscriberId, list[Subscription]]
@@ -37,6 +47,7 @@ class EventNotifier:
 
     def __init__(self) -> None:
         self._topics: dict[Topic, Subscribers] = {}
+        self._topics_held: dict[SubscriberId, dict[Topic, None]] = {}
         self._on_subscribe_events: list[SubscriptionCallback] = []
         self._on_unsubscribe_events: list[SubscriptionCallback] = []
         self._channel_restrictions: list[ChannelRestriction] = []
@@ -62,47 +73,83 @@ class EventNotifier:
     ) -> list[Subscription]:
         """Register one callback per topic after all channel restrictions pass.
 
+        Each topic counts once: a topic the subscriber holds already with the same callback,
+        or for the same channel, keeps its subscription and gets no other. A subscriber may
+        hold a topic with several callbacks of this server.
+
         Args:
             subscriber_id: Identity to use for unsubscribe and self-delivery checks.
             topics: A topic, a list of topics, or ALL_TOPICS for every current and future topic.
             callback: Async function called with the subscription and event data.
             channel: RPC channel to check when the request came from a client.
+
+        Returns:
+            The subscription of each topic, in the order given, held before or new. Empty when
+            the channel closed during the checks.
         """
-        names = [topics] if isinstance(topics, str) else topics
+        names = [topics] if isinstance(topics, str) else list(topics)
         if channel is not None:
             for restriction in self._channel_restrictions:
                 await restriction(names, channel)
+            if channel.isClosed():
+                # Its disconnect handlers ran already, so nothing would remove the topics again.
+                return []
 
-        subscriptions = [
-            Subscription(
-                id=self.gen_subscription_id(),
-                subscriber_id=subscriber_id,
-                topic=topic,
-                callback=callback,
-            )
-            for topic in names
-        ]
         # Mutate the map without yielding. Hooks may subscribe or unsubscribe in turn.
-        for subscription in subscriptions:
-            subscribers = self._topics.setdefault(subscription.topic, {})
-            subscribers.setdefault(subscriber_id, []).append(subscription)
+        subscriptions = [
+            self._hold(subscriber_id, topic, callback, channel) for topic in dict.fromkeys(names)
+        ]
         await self.trigger_events(self._on_subscribe_events, subscriber_id, names)
         return subscriptions
+
+    def _hold(
+        self,
+        subscriber_id: SubscriberId,
+        topic: Topic,
+        callback: EventCallback,
+        channel: RpcChannel | None,
+    ) -> Subscription:
+        """Get the subscriber's matching subscription to the topic, adding it when missing."""
+        subscriptions = self._topics.setdefault(topic, {}).setdefault(subscriber_id, [])
+        for held in subscriptions:
+            # Every subscribe call of a peer brings a new callback for the same connection.
+            if held.channel is channel and (channel is not None or held.callback == callback):
+                return held
+        subscription = Subscription(
+            id=self.gen_subscription_id(),
+            subscriber_id=subscriber_id,
+            topic=topic,
+            callback=callback,
+            channel=channel,
+        )
+        subscriptions.append(subscription)
+        self._topics_held.setdefault(subscriber_id, {})[topic] = None
+        return subscription
 
     async def unsubscribe(
         self, subscriber_id: SubscriberId, topics: TopicList | Topic | None = None
     ) -> None:
-        """Remove matching subscriptions, or all for this subscriber if topics is None."""
+        """Remove matching subscriptions, or all for this subscriber if topics is None.
+
+        Topics that the subscriber does not hold are skipped.
+        """
+        held = self._topics_held.get(subscriber_id, {})
         if topics is None:
-            names = list(self._topics)
+            names = list(held)
         else:
-            names = [topics] if isinstance(topics, str) else topics
-        for topic in names:
-            subscribers = self._topics.get(topic)
-            if subscribers is not None:
-                subscribers.pop(subscriber_id, None)
-                if not subscribers:
-                    del self._topics[topic]
+            names = [topics] if isinstance(topics, str) else list(topics)
+        known = [topic for topic in dict.fromkeys(names) if topic in held]
+        for topic in known:
+            del held[topic]
+            subscribers = self._topics[topic]
+            del subscribers[subscriber_id]
+            if not subscribers:
+                del self._topics[topic]
+        if not held:
+            self._topics_held.pop(subscriber_id, None)
+        skipped = len(set(names)) - len(known)
+        if skipped:
+            logger.debug("Subscriber %s does not hold %d of the topics", subscriber_id, skipped)
         await self.trigger_events(self._on_unsubscribe_events, subscriber_id, names)
 
     @staticmethod

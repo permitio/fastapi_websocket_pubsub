@@ -42,5 +42,14 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 `server_uri`, endpoint remote ID and disconnect options as keyword arguments. Use
 [the development setup](CONTRIBUTING.md) and test your application against that environment.
 
+## Subscriptions and delivery
+
+- A subscriber holds each topic once. Subscribing again with the same callback, or again from
+  the same client connection, returns the subscription held before, and a published event
+  arrives once. Two different callbacks of server code under one subscriber ID are both kept.
+- `EventNotifier.unsubscribe` skips topics the subscriber does not hold and leaves the caller's
+  list unchanged. With no topics given, unsubscribe hooks get the topics that this subscriber
+  held, where 1.0.1 passed every topic of the notifier.
+
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md

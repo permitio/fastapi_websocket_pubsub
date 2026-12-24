@@ -1,8 +1,14 @@
 import asyncio
-from typing import TYPE_CHECKING
+import logging
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from fastapi_websocket_rpc import RpcUtilityMethods, WebsocketRPCEndpoint
+from fastapi_websocket_rpc import (
+    RpcChannel,
+    RpcMethodsBase,
+    RpcUtilityMethods,
+    WebsocketRPCEndpoint,
+)
 
 from fastapi_websocket_pubsub import ALL_TOPICS, EventNotifier, PubSubEndpoint
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
@@ -87,3 +93,163 @@ def test_existing_methods_and_notifier_are_preserved() -> None:
         PubSubEndpoint(endpoint=rpc, notifier=EventNotifier())
     with pytest.raises(ValueError, match="RpcEventServerMethods"):
         PubSubEndpoint(endpoint=WebsocketRPCEndpoint(RpcUtilityMethods()))
+
+
+async def ignore(_subscription: "Subscription", _data: object) -> None:
+    pass
+
+
+def rpc_channel() -> RpcChannel:
+    """Make a channel to identify a peer; nothing in these tests sends on it."""
+    return RpcChannel(RpcMethodsBase(), cast("Any", None))
+
+
+async def test_topic_named_twice_is_delivered_once() -> None:
+    notifier = EventNotifier()
+    received: list[object] = []
+
+    async def receive(_subscription: "Subscription", data: object) -> None:
+        received.append(data)
+
+    first = await notifier.subscribe("local", ["orders", "orders", "books"], receive)
+    second = await notifier.subscribe("local", ["books", "orders"], receive)
+    assert [subscription.topic for subscription in first] == ["orders", "books"]
+    assert [subscription.id for subscription in second] == [first[1].id, first[0].id]
+    await notifier.notify("orders", 1)
+    assert received == [1]
+
+
+async def test_two_callbacks_of_one_subscriber_are_each_called_once() -> None:
+    notifier = EventNotifier()
+    received: list[str] = []
+
+    async def first(_subscription: "Subscription", _data: object) -> None:
+        received.append("first")
+
+    async def second(_subscription: "Subscription", _data: object) -> None:
+        received.append("second")
+
+    for callback in (first, second, first, second):
+        await notifier.subscribe("local", "orders", callback)
+    await notifier.notify("orders")
+    assert received == ["first", "second"]
+    await notifier.unsubscribe("local", "orders")
+    await notifier.notify("orders")
+    assert len(received) == 2
+
+
+async def test_peer_subscribing_again_gets_each_message_once() -> None:
+    notifier = EventNotifier()
+    received: list[int] = []
+
+    async def subscribe(callback_id: int, channel: RpcChannel) -> None:
+        async def receive(_subscription: "Subscription", _data: object) -> None:
+            received.append(callback_id)
+
+        await notifier.subscribe("peer", "orders", receive, channel)
+
+    # The RPC methods make a new callback for each call of the same peer.
+    channel = rpc_channel()
+    await subscribe(1, channel)
+    await subscribe(2, channel)
+    await notifier.notify("orders")
+    assert received == [1]
+
+    # A peer that connects again under its own ID, before its old connection is noticed as gone.
+    await subscribe(3, rpc_channel())
+    await notifier.notify("orders")
+    assert received == [1, 1, 3]
+
+
+async def test_unsubscribe_skips_unknown_topics_with_one_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    notifier = EventNotifier()
+    received: list[str] = []
+
+    async def receive(subscription: "Subscription", _data: object) -> None:
+        received.append(subscription.topic)
+
+    async def clear(_identity: str, topics: list[str]) -> None:
+        topics.clear()
+
+    notifier.register_unsubscribe_event(clear)
+    await notifier.subscribe("local", ["orders", "books"], receive)
+    await notifier.subscribe("other", "news", receive)
+    topics = ["missing", "orders", "news", "unknown"]
+    with caplog.at_level(logging.DEBUG, logger="fastapi_ws_rpc"):
+        await notifier.unsubscribe("local", topics)
+    assert topics == ["missing", "orders", "news", "unknown"]
+    [record] = caplog.records
+    assert record.levelno == logging.DEBUG
+    assert "3" in record.getMessage()
+    await notifier.notify(["orders", "books", "news"])
+    assert received == ["books", "news"]
+
+
+async def test_subscribe_hook_cannot_change_the_callers_list() -> None:
+    notifier = EventNotifier()
+
+    async def clear(_identity: str, topics: list[str]) -> None:
+        topics.clear()
+
+    notifier.register_subscribe_event(clear)
+    topics = ["orders"]
+    await notifier.subscribe("local", topics, ignore)
+    assert topics == ["orders"]
+
+
+async def test_leaving_subscriber_reports_only_its_own_topics() -> None:
+    notifier = EventNotifier()
+    changes: list[tuple[str, list[str]]] = []
+
+    async def observe(identity: str, topics: list[str]) -> None:
+        changes.append((identity, topics))
+
+    notifier.register_unsubscribe_event(observe)
+    await notifier.subscribe("other", [f"topic-{number}" for number in range(1000)], ignore)
+    await notifier.subscribe("local", ["orders", "books"], ignore)
+    await notifier.unsubscribe("local")
+    await notifier.unsubscribe("local")
+    assert changes == [("local", ["orders", "books"]), ("local", [])]
+
+
+async def test_peers_joining_and_leaving_leave_nothing_behind() -> None:
+    notifier = EventNotifier()
+    empty = {name: len(value) for name, value in vars(notifier).items()}
+    for number in range(200):
+        peer = f"peer-{number}"
+        await notifier.subscribe(peer, [peer, "shared"], ignore, rpc_channel())
+        await notifier.unsubscribe(peer, [peer] if number % 2 else None)
+        await notifier.unsubscribe(peer)
+    assert {name: len(value) for name, value in vars(notifier).items()} == empty
+
+
+async def test_peer_that_left_during_the_permission_check_is_not_subscribed() -> None:
+    notifier = EventNotifier()
+    channel = rpc_channel()
+    received: list[object] = []
+
+    async def receive(_subscription: "Subscription", data: object) -> None:
+        received.append(data)
+
+    async def check(_topics: list[str], channel: RpcChannel) -> None:
+        await channel.on_disconnect()
+
+    notifier.add_channel_restriction(check)
+    assert await notifier.subscribe("peer", "orders", receive, channel) == []
+    await notifier.notify("orders", 1)
+    assert received == []
+
+
+async def test_dumped_subscription_does_not_name_the_channel() -> None:
+    notifier = EventNotifier()
+    channel = rpc_channel()
+    [subscription] = await notifier.subscribe("peer", "orders", ignore, channel)
+    assert subscription.channel is channel
+    assert subscription.model_dump(exclude={"callback"}) == {
+        "id": subscription.id,
+        "subscriber_id": "peer",
+        "topic": "orders",
+        "notifier_id": None,
+    }
