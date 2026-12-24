@@ -12,6 +12,19 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 
+@pytest.fixture(autouse=True)
+async def _no_leftovers() -> "AsyncIterator[None]":
+    """Fail a test that leaves a task running, or an error that nobody looked at."""
+    errors: list[dict[str, object]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, error: errors.append(error))
+    yield
+    others = asyncio.all_tasks() - {asyncio.current_task()}
+    if others:
+        _, others = await asyncio.wait(others, timeout=2)
+    assert not others
+    assert not errors
+
+
 @pytest.fixture
 def app() -> FastAPI:
     return FastAPI()

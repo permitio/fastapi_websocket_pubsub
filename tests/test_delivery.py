@@ -145,7 +145,7 @@ async def test_peers_get_events_independently(caplog: pytest.LogCaptureFixture) 
 
 async def test_server_callbacks_are_still_awaited() -> None:
     notifier = WebSocketRpcEventNotifier()
-    await join(notifier, reading=False)
+    peer = await join(notifier, reading=False)
     received: list[object] = []
 
     async def receive(_subscription: Subscription, data: object) -> None:
@@ -155,6 +155,7 @@ async def test_server_callbacks_are_still_awaited() -> None:
     await notifier.subscribe("local", "orders", receive)
     await notifier.notify("orders", {"count": 1})
     assert received == [{"count": 1}]
+    await peer.close()
 
 
 async def test_messages_reach_a_slow_peer_in_publish_order() -> None:
