@@ -247,6 +247,9 @@ on one, publish through the other, and check that the subscriber receives the ex
 
 ## P3. Check subscriptions and logging
 
+If your 0.x server ran Pydantic 1, events that contain models change with Pydantic 2: a `Decimal`
+arrives as a string instead of a number, and a UTC time ends with `Z` instead of `+00:00`.
+
 Keep the `fastapi_websocket_pubsub` import. Await readiness before publishing. A client callback
 accepts both `topic` and `data` keywords. The 1.0.1 client can unsubscribe while connected.
 Payload logs moved to debug level. Use a synthetic event in tests and avoid enabling debug logs
