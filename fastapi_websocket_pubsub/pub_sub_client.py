@@ -28,11 +28,11 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub.event_notifier import Topic, TopicList
 
 # Called with the client and the channel.
-PubSubOnConnectCallback = Callable[..., Awaitable[None]]
+PubSubOnConnectCallback = Callable[..., Awaitable[object]]
 # Called with the channel.
-DisconnectCallback = Callable[..., Awaitable[None]]
+DisconnectCallback = Callable[..., Awaitable[object]]
 # Called with the keyword arguments topic and data.
-TopicCallback = Callable[..., Awaitable[None]]
+TopicCallback = Callable[..., Awaitable[object]]
 
 # After a connection that lasted this long, the backoff starts again from its first wait.
 SETTLED_SECONDS = 60
@@ -334,7 +334,7 @@ class PubSubClient:
         self._rpc_channel = None
 
     async def _run_callback(
-        self, callback: Callable[..., Awaitable[None]], *args: object, **kwargs: object
+        self, callback: Callable[..., Awaitable[object]], *args: object, **kwargs: object
     ) -> None:
         """Await a callback, marked so that disconnect does not wait for its own caller."""
         marker = object()

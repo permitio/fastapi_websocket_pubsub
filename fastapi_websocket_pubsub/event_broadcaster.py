@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 
 NotifierId = str
-HookCallback = Callable[[], Awaitable[None]]
+HookCallback = Callable[[], Awaitable[object]]
 Hooks = dict[object, HookCallback]
 # A subscription that carried nothing and was lost sooner than this counts as a failed attempt.
 MIN_SESSION_SECONDS = 1.0

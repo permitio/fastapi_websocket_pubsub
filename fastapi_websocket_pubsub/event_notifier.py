@@ -15,9 +15,9 @@ SubscriptionId = str
 Topic = str
 TopicList = list[Topic]
 # Called with a Subscription and the event data. The data type is up to the application.
-EventCallback = Callable[..., Awaitable[None]]
-SubscriptionCallback = Callable[[SubscriberId, TopicList], Awaitable[None]]
-ChannelRestriction = Callable[[TopicList, RpcChannel], Awaitable[None]]
+EventCallback = Callable[..., Awaitable[object]]
+SubscriptionCallback = Callable[[SubscriberId, TopicList], Awaitable[object]]
+ChannelRestriction = Callable[[TopicList, RpcChannel], Awaitable[object]]
 
 
 class Subscription(BaseModel):

@@ -135,3 +135,23 @@ async def outcome(client: PubSubClient) -> str:
         base: PubSubException = error
         return str(base)
     return "done"
+
+
+async def count(*_args: object, **_event: object) -> int:
+    """Return a value, which the library ignores wherever it takes a callback."""
+    return 1
+
+
+async def callbacks_with_a_result(bridge: EventBroadcaster, endpoint: PubSubEndpoint) -> None:
+    """Pass the same function as every kind of callback."""
+    callback: EventCallback = count
+    await endpoint.subscribe("orders", callback)
+    endpoint.notifier.add_channel_restriction(count)
+    endpoint.notifier.register_subscribe_event(count)
+    endpoint.notifier.register_unsubscribe_event(count)
+    bridge.on_disconnect(count)
+    bridge.on_reconnect(count)
+    bridge.on_give_up(count)
+    PubSubEndpoint(on_connect=[count], on_disconnect=[count], on_error=[count])
+    client = PubSubClient(["orders"], count, on_connect=[count], on_disconnect=[count])
+    await client.subscribe("refunds", count)
