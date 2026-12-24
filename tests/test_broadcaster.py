@@ -1476,9 +1476,12 @@ async def test_give_up_hooks_wait_for_a_slow_disconnect_hook(backbone: Backbone)
 
 async def test_reader_started_directly_is_returned_after_it_gave_up(backbone: Backbone) -> None:
     backbone.cut()
-    reader = await make_bridge(backbone, max_retries=1).start_reader_task()
+    bridge = make_bridge(backbone, max_retries=1)
+    reader = await bridge.start_reader_task()
     async with asyncio.timeout(1):
         await reader
+    # Otherwise the timer that sends held broadcasts could start a task while the loop closes.
+    await bridge.close()
 
 
 async def test_give_up_hook_outlives_the_last_client(backbone: Backbone) -> None:
