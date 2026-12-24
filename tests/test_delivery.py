@@ -444,7 +444,7 @@ async def test_delivery_that_ends_as_cancelled_is_settled(
 
 
 async def test_forget_drops_the_queue_of_a_connected_peer() -> None:
-    notifier = WebSocketRpcEventNotifier()
+    notifier = Counting()
     peer = await join(notifier, reading=False)
     await notifier.subscribe("alias", "books", peer.acknowledge, peer)
     for number in range(40):
@@ -460,6 +460,7 @@ async def test_forget_drops_the_queue_of_a_connected_peer() -> None:
     await drain()
     assert notifier.pending(peer) == PendingDeliveries(0, 0, 0.0)
     assert not peer.isClosed()
+    assert notifier.lost == []
 
 
 async def test_peer_whose_close_hangs_is_still_unsubscribed(
