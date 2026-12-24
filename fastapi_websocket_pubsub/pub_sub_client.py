@@ -129,7 +129,9 @@ class PubSubClient:
         self._on_disconnect = on_disconnect or []
         self._run_task: asyncio.Task[None] | None = None
         self._disconnect_signal = asyncio.Event()
+        # Set when the client is ready, and when it failed: both wake wait_until_ready.
         self._ready_event = asyncio.Event()
+        self._failed = False
         self._rpc_channel: RpcChannel | None = None
         self._running_callbacks: set[object] = set()
         self._opened_at: float | None = None
@@ -142,7 +144,7 @@ class PubSubClient:
 
     def is_ready(self) -> bool:
         """Return whether this connection has completed its subscriptions."""
-        return self._ready_event.is_set()
+        return self._ready_event.is_set() and not self._failed
 
     async def wait_until_done(self) -> None:
         """Wait for the current connection loop to terminate."""
@@ -150,7 +152,12 @@ class PubSubClient:
             await self._run_task
 
     def wait_until_ready(self, *, create_event: bool = True) -> "Coroutine[Any, Any, bool]":
-        """Wait for a usable connection, optionally requiring a client already started."""
+        """Wait for a usable connection, optionally requiring a client already started.
+
+        Raises:
+            PubSubClientInvalidStateException: The client is not started and create_event is
+                False, or it stopped because its connection failed.
+        """
         if not create_event and self._run_task is None and not self.is_ready():
             msg = "Start the client before waiting for readiness"
             raise PubSubClientInvalidStateException(msg)
@@ -160,7 +167,15 @@ class PubSubClient:
         # The connection can be lost again before this task runs.
         while not self.is_ready():
             await self._ready_event.wait()
+            if self._failed:
+                msg = "The client stopped because its connection failed"
+                raise PubSubClientInvalidStateException(msg)
         return True
+
+    def _forget_failure(self) -> None:
+        if self._failed:
+            self._failed = False
+            self._ready_event.clear()
 
     async def __aenter__(self) -> Self:
         if self._server_uri is not None:
@@ -194,12 +209,17 @@ class PubSubClient:
         """
         if self._disconnect_signal.is_set():
             return
+        self._forget_failure()
         connections = asyncio.create_task(self._reconnect(uri, wait_on_reader=wait_on_reader))
         stopped = asyncio.create_task(self._disconnect_signal.wait())
         try:
             await asyncio.wait({connections, stopped}, return_when=asyncio.FIRST_COMPLETED)
             if connections.done():
                 connections.result()
+        except Exception:
+            self._failed = True
+            self._ready_event.set()
+            raise
         finally:
             connections.cancel()
             stopped.cancel()
@@ -375,6 +395,7 @@ class PubSubClient:
             msg = "Client already running"
             raise PubSubClientInvalidStateException(msg)
         self._disconnect_signal.clear()
+        self._forget_failure()
         if loop is None:
             with suppress(RuntimeError):
                 loop = asyncio.get_running_loop()

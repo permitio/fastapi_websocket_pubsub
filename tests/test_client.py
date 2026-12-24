@@ -620,3 +620,18 @@ async def test_a_topic_added_while_connecting_is_subscribed(app: "FastAPI", uri:
         await client.wait_until_ready()
         await endpoint.publish(["late"], 1)
         await received.wait()
+
+
+async def test_waiting_for_a_client_that_failed_raises(app: "FastAPI", uri: str) -> None:
+    client = PubSubClient(retry_config=False)
+    client.start_client(uri)
+    with pytest.raises(PubSubClientInvalidStateException, match="failed"):
+        await client.wait_until_ready()
+    with pytest.raises(PubSubClientInvalidStateException, match="failed"):
+        await client.wait_until_ready()
+    assert not client.is_ready()
+    await client.disconnect()
+    PubSubEndpoint().register_route(app)
+    client.start_client(uri)
+    assert await client.wait_until_ready()
+    await client.disconnect()

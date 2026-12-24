@@ -148,5 +148,8 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - Callbacks are typed `Callable[..., Awaitable[None]]`. `on_connect` and `on_disconnect` accept
   any sequence. `methods_class` accepts a class or a factory that takes the client.
 
+`await client.wait_until_ready()` raises `PubSubClientInvalidStateException` when the client
+stopped because its connection failed. In 1.0.1 it waited forever.
+
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
