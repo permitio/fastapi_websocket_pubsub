@@ -3,17 +3,26 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from http import HTTPStatus
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 import pytest
-from fastapi_websocket_rpc import RpcRefusedError, WebSocketRpcClient
+from fastapi_websocket_rpc import (
+    RpcChannelClosedException,
+    RpcRefusedError,
+    WebSocketRpcClient,
+)
 from tenacity import stop_after_attempt
 from typing_extensions import override
 from websockets.asyncio.server import serve
 from websockets.exceptions import InvalidStatus, WebSocketException
 
-from fastapi_websocket_pubsub import ALL_TOPICS, PubSubClient, PubSubEndpoint
+from fastapi_websocket_pubsub import (
+    ALL_TOPICS,
+    PubSubClient,
+    PubSubEndpoint,
+    SubscriptionsRefusedError,
+)
 from fastapi_websocket_pubsub.exceptions import PubSubClientInvalidStateException
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods, RpcEventServerMethods
 
@@ -657,6 +666,53 @@ async def test_a_client_refused_its_topics_is_not_ready(
         allowed.set()
         assert await ready
         assert client.is_ready()
+
+
+@pytest.mark.parametrize("retry_config", [False, {"stop": stop_after_attempt(2), "reraise": True}])
+@pytest.mark.parametrize("refusal", ["false", "close"])
+async def test_refused_topics_end_a_client_that_does_not_retry(
+    app: "FastAPI", uri: str, *, refusal: str, retry_config: dict[str, object] | Literal[False]
+) -> None:
+    class Methods(RpcEventServerMethods):
+        @override
+        async def subscribe(self, topics: list[str] | str | None = None) -> bool:
+            if refusal == "close":
+                reason = "not yours"
+                raise RpcRefusedError(reason)
+            # Servers up to 1.0.1 answer a refused subscription with False.
+            return False
+
+    PubSubEndpoint(methods_class=Methods).register_route(app)
+    client = PubSubClient(["books"], ignore, retry_config=retry_config)
+    with pytest.raises(SubscriptionsRefusedError) as refused:
+        await client.run(uri)
+    if refusal == "close":
+        assert "not yours" in str(refused.value)
+        assert isinstance(refused.value.__cause__, RpcChannelClosedException)
+
+
+async def test_a_failure_while_subscribing_is_not_a_refusal(app: "FastAPI", uri: str) -> None:
+    class Methods(RpcEventServerMethods):
+        @override
+        async def subscribe(self, topics: list[str] | str | None = None) -> bool:
+            raise KeyError
+
+    PubSubEndpoint(methods_class=Methods).register_route(app)
+    with pytest.raises(RpcChannelClosedException):
+        await PubSubClient(["books"], ignore, retry_config=False).run(uri)
+
+
+async def test_a_policy_close_after_subscribing_is_not_a_refusal(app: "FastAPI", uri: str) -> None:
+    channels: asyncio.Queue[RpcChannel] = asyncio.Queue()
+    PubSubEndpoint(on_connect=[channels.put]).register_route(app)
+
+    async def on_connect(_client: PubSubClient, _channel: "RpcChannel") -> None:
+        await (await channels.get()).close(1008, "token expired")
+        await asyncio.Event().wait()
+
+    client = PubSubClient(["books"], ignore, on_connect=[on_connect], retry_config=False)
+    with pytest.raises(RpcChannelClosedException):
+        await client.run(uri)
 
 
 async def test_topics_changed_while_connecting_reach_the_server(app: "FastAPI", uri: str) -> None:

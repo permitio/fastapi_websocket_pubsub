@@ -128,7 +128,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
 
 - A client whose topics the server refuses is not ready. It closes the connection and tries again
   after a wait. In 1.0.1 it reported that it was ready and got no events. With `retry_config=False`
-  the client ends with `SubscriptionsRefusedError`, a `PubSubClientException`.
+  the client ends with `SubscriptionsRefusedError`, a `PubSubClientException`, whatever the
+  release of the server. A server of 2.0 adds its reason.
 - Callbacks are typed `Callable[..., Awaitable[object]]`: any async function, whatever it returns.
   `on_connect` and `on_disconnect` accept any sequence. `methods_class` accepts a class or a
   factory that takes the client.

@@ -132,7 +132,8 @@ again whenever the connection ends.
 - **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to
   connect. The error of the last attempt ends the client, and `await client.wait_until_done()`
   raises it. `retry_config=False` makes one attempt. With both, the client still connects again
-  after the server closes an open connection.
+  after the server closes an open connection. The error is `SubscriptionsRefusedError` when the
+  server refused the topics that the client subscribes to while it connects.
 - **Stopping.** `await client.disconnect()` stops the client in any phase. You can call it twice,
   after a failure and inside a callback. Cancelling the task that runs `client.run(uri)`
   stops the client too.

@@ -50,9 +50,10 @@ _enclosing_callbacks: ContextVar[frozenset[object]] = ContextVar(
 
 
 class SubscriptionsRefusedError(PubSubClientException):
-    """A server of an earlier release refused the topics of the client.
+    """The server refused the topics that the client subscribes to while it connects.
 
-    It answers False. Servers since 2.0 close the connection with status 1008 instead.
+    A server since 2.0 closes the connection with status 1008, and the error contains its reason.
+    An earlier one replies False. The error ends a client that does not try again.
     """
 
 
@@ -142,6 +143,8 @@ class PubSubClient:
         self._rpc_channel: RpcChannel | None = None
         self._running_callbacks: set[object] = set()
         self._opened_at: float | None = None
+        # The connection whose server has not accepted the topics yet.
+        self._subscribing: RpcChannel | None = None
         if topics is not None and topics:
             if callback is None:
                 msg = "Specify a callback for the initial subscription topics"
@@ -277,6 +280,7 @@ class PubSubClient:
                 **self._connect_kwargs,
             )
             self._opened_at = None
+            self._subscribing = None
             connected = False
             error: Exception | None = None
             try:
@@ -289,6 +293,7 @@ class PubSubClient:
             except Exception as failure:
                 gave_up = self._retry_config is not None and not connected
                 if gave_up or self._retry_config is False:
+                    self._raise_refusal(client, failure)
                     raise
                 error = failure
             closed = error is None or isinstance(error, RpcChannelClosedException)
@@ -296,6 +301,15 @@ class PubSubClient:
             # The RPC client has logged the reason.
             get_logger("PubSubClient").info(f"Connecting to {server} again in {wait:.1f}s")
             await asyncio.sleep(wait)
+
+    def _raise_refusal(self, client: WebSocketRpcClient, failure: Exception) -> None:
+        """Raise SubscriptionsRefusedError if the server closed to refuse the topics."""
+        if self._subscribing is None or not isinstance(failure, RpcChannelClosedException):
+            return
+        channel = client.channel
+        if channel is self._subscribing and channel.close_code == POLICY_VIOLATION:
+            msg = f"The server refused the subscriptions of the client: {channel.close_reason!r}"
+            raise SubscriptionsRefusedError(msg) from failure
 
     def _lasted(self) -> float:
         """Return for how many seconds the last connection was open."""
@@ -323,7 +337,9 @@ class PubSubClient:
         # The application can add and remove topics while the server answers.
         while subscribed != self._callbacks.keys():
             if added := [topic for topic in self._callbacks if topic not in subscribed]:
+                self._subscribing = channel
                 answer = await channel.call("subscribe", {"topics": added})
+                self._subscribing = None
                 if answer.result is False:
                     msg = "The server refused the subscriptions of the client"
                     raise SubscriptionsRefusedError(msg)
