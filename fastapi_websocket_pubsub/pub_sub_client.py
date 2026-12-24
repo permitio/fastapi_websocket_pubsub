@@ -1,17 +1,20 @@
 import asyncio
 import random
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 from urllib.parse import urlsplit
 
 from fastapi_websocket_rpc import RpcChannel, WebSocketRpcClient
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS
-from fastapi_websocket_pubsub.exceptions import PubSubClientInvalidStateException
+from fastapi_websocket_pubsub.exceptions import (
+    PubSubClientException,
+    PubSubClientInvalidStateException,
+)
 from fastapi_websocket_pubsub.logger import get_logger
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods
 
@@ -25,8 +28,12 @@ if TYPE_CHECKING:
 
 logger = get_logger("PubSubClient")
 
-PubSubOnConnectCallback = Callable[["PubSubClient", RpcChannel], Awaitable[None]]
-DisconnectCallback = Callable[[RpcChannel], Awaitable[None]]
+# Called with the client and the channel.
+PubSubOnConnectCallback = Callable[..., Awaitable[None]]
+# Called with the channel.
+DisconnectCallback = Callable[..., Awaitable[None]]
+# Called with the keyword arguments topic and data.
+TopicCallback = Callable[..., Awaitable[None]]
 
 # After a connection that lasted this long, the backoff starts again from its first wait.
 SETTLED_SECONDS = 60
@@ -42,12 +49,8 @@ _enclosing_callbacks: ContextVar[frozenset[object]] = ContextVar(
 )
 
 
-class TopicCallback(Protocol):
-    """An async client callback, invoked with keyword arguments."""
-
-    def __call__(self, *, topic: str, data: object) -> Awaitable[None]:
-        """Handle one topic and its data."""
-        ...
+class SubscriptionsRefusedError(PubSubClientException):
+    """The server refused the topics that the client subscribes to on every connection."""
 
 
 class _Completed:
@@ -92,7 +95,7 @@ class PubSubClient:
     Args:
         topics: Initial topics to subscribe to on every connection.
         callback: Async handler called with topic and data keyword arguments.
-        methods_class: RPC methods factory, passed this client.
+        methods_class: RpcEventClientMethods, a subclass of it, or a factory. It gets this client.
         retry_config: Tenacity options for the attempts to connect, whose last error ends the
             client. False makes one attempt. By default every failure is retried, with a
             random wait that grows up to 120 seconds.
@@ -111,8 +114,8 @@ class PubSubClient:
         retry_config: dict[str, object] | Literal[False] | None = None,
         keep_alive: float = 0,
         *,
-        on_connect: list[PubSubOnConnectCallback] | None = None,
-        on_disconnect: list[DisconnectCallback] | None = None,
+        on_connect: Sequence[PubSubOnConnectCallback] | None = None,
+        on_disconnect: Sequence[DisconnectCallback] | None = None,
         server_uri: str | None = None,
         **kwargs: Any,
     ) -> None:
@@ -151,7 +154,13 @@ class PubSubClient:
         if not create_event and self._run_task is None and not self.is_ready():
             msg = "Start the client before waiting for readiness"
             raise PubSubClientInvalidStateException(msg)
-        return self._ready_event.wait()
+        return self._wait_until_ready()
+
+    async def _wait_until_ready(self) -> bool:
+        # The connection can be lost again before this task runs.
+        while not self.is_ready():
+            await self._ready_event.wait()
+        return True
 
     async def __aenter__(self) -> Self:
         if self._server_uri is not None:
@@ -252,8 +261,7 @@ class PubSubClient:
     async def _primary_on_connect(self, channel: RpcChannel) -> None:
         self._opened_at = asyncio.get_running_loop().time()
         self._rpc_channel = channel
-        if self._callbacks:
-            await channel.call("subscribe", {"topics": list(self._callbacks)})
+        await self._subscribe_all(channel)
         self._ready_event.set()
         callbacks = [
             asyncio.create_task(self._run_callback(callback, self, channel))
@@ -265,6 +273,16 @@ class PubSubClient:
             for task in callbacks:
                 task.cancel()
             await asyncio.gather(*callbacks, return_exceptions=True)
+
+    async def _subscribe_all(self, channel: RpcChannel) -> None:
+        if self._callbacks:
+            answer = await channel.call("subscribe", {"topics": list(self._callbacks)})
+            if answer.result is False:
+                msg = "The server refused the subscriptions of the client"
+                raise SubscriptionsRefusedError(msg)
+        if channel.isClosed():
+            msg = "The connection closed before the client was ready"
+            raise RpcChannelClosedException(msg)
 
     async def _primary_on_disconnect(self, _channel: RpcChannel) -> None:
         self._ready_event.clear()

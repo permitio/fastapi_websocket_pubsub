@@ -1,5 +1,6 @@
 """Public type contract for embedding PubSub in a FastAPI application."""
 
+from functools import partial
 from typing import TYPE_CHECKING, assert_type
 
 from typing_extensions import override
@@ -15,6 +16,7 @@ from fastapi_websocket_pubsub import (
     Subscription,
     WebSocketRpcEventNotifier,
 )
+from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -69,3 +71,42 @@ async def consume(app: "FastAPI", uri: str) -> None:
     async with PubSubClient(["orders"], handle, server_uri=uri) as client:
         await client.wait_until_ready()
         assert_type((await client.publish(["events"])).result, bool)
+
+
+class ClientMethods(RpcEventClientMethods):
+    """Client methods with an option of the application."""
+
+    def __init__(self, client: PubSubClient, *, greeting: str = "hello") -> None:
+        super().__init__(client)
+        self.greeting = greeting
+
+
+class Application:
+    """Use methods as callbacks, with the types of the application's data."""
+
+    async def on_order(self, data: dict[str, int], topic: str = "") -> None:
+        """Take data of a known shape."""
+
+    async def on_connect(self, client: PubSubClient, channel: "RpcChannel") -> None:
+        """Take a new connection."""
+
+    async def on_disconnect(self, channel: "RpcChannel") -> None:
+        """Take the end of a connection."""
+
+    async def connect(self, uri: str) -> None:
+        """Pass a class, a factory and callbacks held in variables."""
+        connects = [self.on_connect]
+        disconnects = [self.on_disconnect]
+        client = PubSubClient(
+            ["orders"],
+            self.on_order,
+            methods_class=ClientMethods,
+            on_connect=connects,
+            on_disconnect=disconnects,
+        )
+        await client.subscribe("refunds", self.on_order)
+        PubSubClient(methods_class=partial(ClientMethods, greeting="hi"), retry_config=False)
+        PubSubClient(methods_class=lambda pubsub: ClientMethods(pubsub, greeting="hi"))
+        assert_type(await client.wait_until_ready(), bool)
+        client.start_client(uri)
+        await client.disconnect()

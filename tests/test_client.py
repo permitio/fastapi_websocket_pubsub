@@ -7,13 +7,15 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import pytest
-from fastapi_websocket_rpc import WebSocketRpcClient
+from fastapi_websocket_rpc import RpcRefusedError, WebSocketRpcClient
 from tenacity import stop_after_attempt
+from typing_extensions import override
 from websockets.asyncio.server import serve
 from websockets.exceptions import InvalidStatus, WebSocketException
 
 from fastapi_websocket_pubsub import ALL_TOPICS, PubSubClient, PubSubEndpoint
 from fastapi_websocket_pubsub.exceptions import PubSubClientInvalidStateException
+from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -550,3 +552,43 @@ async def test_retry_config_of_the_application_is_used() -> None:
         with pytest.raises(InvalidStatus):
             await PubSubClient(retry_config=WebSocketRpcClient.DEFAULT_RETRY_CONFIG).run(uri)
         assert len(attempts) == 4
+
+
+async def ignore(topic: str, data: object) -> None:
+    """Take an event that the test does not look at."""
+
+
+@pytest.mark.parametrize("refusal", ["false", "close"])
+async def test_a_client_refused_its_topics_is_not_ready(
+    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    allowed = asyncio.Event()
+
+    class Methods(RpcEventServerMethods):
+        @override
+        async def subscribe(self, topics: list[str] | None = None) -> bool:
+            if allowed.is_set():
+                return await super().subscribe(topics)
+            if refusal == "close":
+                reason = "not yours"
+                raise RpcRefusedError(reason)
+            # Servers up to 1.0.1 answer a refused subscription with False.
+            return False
+
+    PubSubEndpoint(methods_class=Methods).register_route(app)
+    waits = Waits(monkeypatch)
+    connects = 0
+
+    async def on_connect(_client: PubSubClient, _channel: "RpcChannel") -> None:
+        nonlocal connects
+        connects += 1
+
+    async with PubSubClient(["books"], ignore, on_connect=[on_connect], server_uri=uri) as client:
+        ready = asyncio.create_task(client.wait_until_ready())
+        await waits.until(3)
+        assert not ready.done()
+        assert not client.is_ready()
+        assert connects == 0
+        allowed.set()
+        assert await ready
+        assert client.is_ready()

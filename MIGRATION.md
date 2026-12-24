@@ -140,5 +140,13 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - The RPC library logs the reason of a failed attempt or an abnormal close as one warning.
   The client logs the next wait at INFO, with the host and port of the server only.
 
+### Client readiness and types
+
+- A client whose topics the server refuses is not ready. It closes the connection and tries again
+  after a wait. In 1.0.1 it reported that it was ready and got no events. With `retry_config=False`
+  the client ends with `SubscriptionsRefusedError`, a `PubSubClientException`.
+- Callbacks are typed `Callable[..., Awaitable[None]]`. `on_connect` and `on_disconnect` accept
+  any sequence. `methods_class` accepts a class or a factory that takes the client.
+
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
