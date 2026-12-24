@@ -1,7 +1,7 @@
 import asyncio
 import random
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import TYPE_CHECKING, Self, cast
 
 from broadcaster import Broadcast, Event
@@ -304,8 +304,9 @@ class EventBroadcaster:
     async def connect(self, *, listen: bool = True, share: bool = True) -> None:
         """Acquire a reader and/or outbound subscription, shared across nested callers.
 
-        The first listener waits for the first attempt to reach the backbone. A failed attempt does
-        not raise: the reader keeps trying in the background.
+        The first listener waits for the first attempt to reach the backbone, at most
+        `operation_timeout`. A failed attempt does not raise: the reader keeps trying in the
+        background.
         """
         if listen:
             await self._acquire_reader()
@@ -377,7 +378,9 @@ class EventBroadcaster:
         await self.close(listen=not self._is_publish_only)
 
     async def start_reader_task(self) -> asyncio.Task[None]:
-        """Start the reader unless it runs, and return once its first attempt succeeded or failed.
+        """Start the reader unless it runs, and give its first attempt time to succeed or fail.
+
+        It returns after `operation_timeout` at the latest, and the attempt goes on.
 
         Raises:
             ValueError: No backend supports the URL.
@@ -389,7 +392,10 @@ class EventBroadcaster:
         self._broadcast_type(self._broadcast_url)
         attempted = asyncio.Event()
         self._subscription_task = asyncio.create_task(self._run_reader(attempted))
-        await attempted.wait()
+        # Connecting, subscribing and closing after a failure may take that long each.
+        with suppress(TimeoutError):
+            async with asyncio.timeout(self._operation_timeout):
+                await attempted.wait()
         return self._subscription_task
 
     async def _stop_idle_reader(self) -> None:

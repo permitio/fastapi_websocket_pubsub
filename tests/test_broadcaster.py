@@ -304,6 +304,24 @@ async def test_silent_backbone_does_not_hold_up_the_first_listener(backbone: Bac
             await until(lambda: backbone.attempts > 1)
 
 
+async def test_first_listener_waits_for_one_time_limit_only(backbone: Backbone) -> None:
+    class SilentOnceConnected(FakeConnection):
+        @override
+        @asynccontextmanager
+        async def subscribe(self, channel: str) -> "AsyncGenerator[AsyncIterator[Event]]":
+            await asyncio.Event().wait()
+            yield self.events(channel, asyncio.Queue())
+
+        @override
+        async def disconnect(self) -> None:
+            await asyncio.Event().wait()
+
+    bridge = make_bridge(backbone, SilentOnceConnected, operation_timeout=0.5)
+    async with asyncio.timeout(0.9):
+        await bridge.connect()
+    await bridge.close()
+
+
 class Hooks:
     """Record the hooks of a bridge. `release` lets a reconnect hook finish."""
 
