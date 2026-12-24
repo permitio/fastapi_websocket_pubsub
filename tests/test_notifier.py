@@ -104,7 +104,9 @@ async def test_names_are_quoted_in_log_lines(caplog: pytest.LogCaptureFixture) -
     assert not any("\n" in message for message in messages)
 
 
-async def test_cancelled_publisher_cancels_the_callbacks_it_waits_for() -> None:
+async def test_cancelled_publisher_cancels_the_callbacks_it_waits_for(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     notifier = EventNotifier()
     started = asyncio.Event()
     ended: list[type[BaseException]] = []
@@ -124,6 +126,8 @@ async def test_cancelled_publisher_cancels_the_callbacks_it_waits_for() -> None:
     with pytest.raises(asyncio.CancelledError):
         await publisher
     assert ended == [asyncio.CancelledError]
+    # The callback did not fail.
+    assert not caplog.records
 
 
 async def test_wildcard_keeps_original_subscription_and_excludes_sender() -> None:
