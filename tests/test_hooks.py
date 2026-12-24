@@ -2,92 +2,26 @@
 
 import ast
 import asyncio
-from contextlib import asynccontextmanager
-from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Self, cast
+from typing import TYPE_CHECKING, Any
 
 import custom_server
 import pytest
-from broadcaster import Broadcast, Event
 from custom_server import CustomServer, Notifier
+from fake_backbone import Backbone, make_bridge, until
 from fastapi import WebSocket
 from wire_peer import open_peer
 
-from fastapi_websocket_pubsub import EventBroadcaster
-
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator
+    from collections.abc import Callable
 
     from fastapi import FastAPI
 
-
-class Backbone:
-    """An in-memory broker shared by servers, which a test can cut and restore."""
-
-    def __init__(self) -> None:
-        self.up = True
-        self.readers: set[asyncio.Queue[Event | None]] = set()
-
-    def cut(self) -> None:
-        self.up = False
-        for reader in self.readers:
-            reader.put_nowait(None)
-
-    def bridge(
-        self, notifier: Notifier, *, max_retries: int = 0, settle_seconds: float = 0
-    ) -> EventBroadcaster:
-        transport = cast("type[Broadcast]", cast("object", partial(BackboneConnection, self)))
-        return EventBroadcaster(
-            "memory://",
-            notifier,
-            broadcast_type=transport,
-            max_retries=max_retries,
-            backoff_min=0.01,
-            backoff_max=0.02,
-            settle_seconds=settle_seconds,
-        )
+    from fastapi_websocket_pubsub import EventBroadcaster
 
 
-class BackboneConnection:
-    """The part of Broadcast that a bridge uses."""
-
-    def __init__(self, backbone: Backbone, _url: str) -> None:
-        self.backbone = backbone
-
-    async def connect(self) -> None:
-        if not self.backbone.up:
-            raise ConnectionError
-
-    async def disconnect(self) -> None:
-        pass
-
-    async def __aenter__(self) -> Self:
-        await self.connect()
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        await self.disconnect()
-
-    async def publish(self, channel: str, message: str) -> None:
-        await self.connect()
-        for reader in self.backbone.readers:
-            reader.put_nowait(Event(channel, message))
-
-    @asynccontextmanager
-    async def subscribe(self, channel: str) -> "AsyncGenerator[AsyncIterator[Event]]":
-        assert channel
-        queue: asyncio.Queue[Event | None] = asyncio.Queue()
-        self.backbone.readers.add(queue)
-        try:
-            yield self._events(queue)
-        finally:
-            self.backbone.readers.discard(queue)
-
-    @staticmethod
-    async def _events(queue: asyncio.Queue[Event | None]) -> "AsyncIterator[Event]":
-        while (event := await queue.get()) is not None:
-            yield event
+def bridge_to(backbone: Backbone, **options: Any) -> "Callable[[Notifier], EventBroadcaster]":
+    return lambda notifier: make_bridge(backbone, notifier=notifier, **options)
 
 
 def serve(app: "FastAPI", server: CustomServer, path: str = "/pubsub") -> None:
@@ -107,7 +41,7 @@ def serve(app: "FastAPI", server: CustomServer, path: str = "/pubsub") -> None:
 async def test_a_client_learns_which_rule_refused_it(
     app: "FastAPI", uri: str, method: str, topics: list[str], reason: str
 ) -> None:
-    server = CustomServer(Backbone().bridge)
+    server = CustomServer(bridge_to(Backbone()))
     serve(app, server)
     async with open_peer(f"{uri}/acme/reader") as peer:
         await peer.send(method, topics=topics)
@@ -120,7 +54,7 @@ async def test_publications_freeze_in_a_gap_and_clients_resync_after_it(
     app: "FastAPI", uri: str
 ) -> None:
     backbone = Backbone()
-    first, second = CustomServer(backbone.bridge), CustomServer(backbone.bridge)
+    first, second = CustomServer(bridge_to(backbone)), CustomServer(bridge_to(backbone))
     serve(app, first)
     serve(app, second, "/pubsub/second")
     lost = asyncio.Event()
@@ -153,7 +87,7 @@ async def test_publications_freeze_in_a_gap_and_clients_resync_after_it(
             assert await peer.call("ping") == "pong"
             assert peer.events.empty()
 
-        backbone.up = True
+        backbone.restore()
         for peer in (near, far):
             assert (await peer.closed())[0] == 1012
     async with open_peer(f"{uri}/acme/reader") as near:
@@ -168,7 +102,7 @@ async def test_publications_stay_frozen_until_the_clients_were_told_to_resync(
     app: "FastAPI", uri: str
 ) -> None:
     backbone = Backbone()
-    server = CustomServer(partial(backbone.bridge, settle_seconds=0.3))
+    server = CustomServer(bridge_to(backbone, settle_seconds=0.3))
     serve(app, server)
     lost = asyncio.Event()
 
@@ -181,9 +115,8 @@ async def test_publications_stay_frozen_until_the_clients_were_told_to_resync(
         backbone.cut()
         async with asyncio.timeout(5):
             await lost.wait()
-            backbone.up = True
-            while server.bridge.in_gap:  # noqa: ASYNC110 - the bridge has no event for this.
-                await asyncio.sleep(0.01)
+        backbone.restore()
+        await until(lambda: not server.bridge.in_gap)
         await server.publish("acme:orders", "too early")
         assert (await peer.closed())[0] == 1012
         assert peer.events.empty()
@@ -196,7 +129,7 @@ async def test_publications_stay_frozen_until_the_clients_were_told_to_resync(
 
 async def test_clients_try_again_later_when_the_bridge_gave_up(app: "FastAPI", uri: str) -> None:
     backbone = Backbone()
-    server = CustomServer(partial(backbone.bridge, max_retries=2))
+    server = CustomServer(bridge_to(backbone, max_retries=2))
     serve(app, server)
     async with open_peer(f"{uri}/acme/reader") as peer:
         assert await peer.call("subscribe", topics=["acme:orders"]) is True
