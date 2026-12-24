@@ -20,6 +20,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
 - A subscriber holds each topic once. Subscribing again with the same callback, or again from
   the same client connection, returns the subscription held before, and a published event
   arrives once. Two different callbacks of server code under one subscriber ID are both kept.
+- A client that holds a topic and `ALL_TOPICS` gets one message for each event on that topic,
+  where 1.0.1 sent two. Its callbacks for the topic and for `ALL_TOPICS` run on that message.
 - `EventNotifier.unsubscribe` skips topics the subscriber does not hold and leaves the caller's
   list unchanged. With no topics given, unsubscribe hooks get the topics that this subscriber
   held, where 1.0.1 passed every topic of the notifier.

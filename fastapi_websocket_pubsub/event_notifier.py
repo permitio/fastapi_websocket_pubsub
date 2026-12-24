@@ -297,14 +297,30 @@ class EventNotifier:
             await self.restrict(names, channel)
         # A snapshot: callbacks may subscribe or unsubscribe.
         receivers = [
-            subscription if key == topic else subscription.model_copy(update={"topic": topic})
-            for topic in names
-            for key in dict.fromkeys((topic, ALL_TOPICS))
+            subscription for topic in names for subscription in self._receivers(topic, notifier_id)
+        ]
+        await self._dispatch(receivers, data)
+
+    def _receivers(self, topic: Topic, notifier_id: SubscriberId | None) -> list[Subscription]:
+        """List the subscriptions to a topic, then those to all topics under its name."""
+        named = self._held_by_others(topic, notifier_id)
+        if topic == ALL_TOPICS:
+            return named
+        # On one message, a peer runs its callbacks for the topic and those for all topics.
+        reached = {subscription.channel for subscription in named} - {None}
+        return named + [
+            subscription.model_copy(update={"topic": topic})
+            for subscription in self._held_by_others(ALL_TOPICS, notifier_id)
+            if subscription.channel not in reached
+        ]
+
+    def _held_by_others(self, key: Topic, notifier_id: SubscriberId | None) -> list[Subscription]:
+        return [
+            subscription
             for subscriber_id, subscriptions in self._topics.get(key, {}).items()
             if subscriber_id != notifier_id
             for subscription in subscriptions
         ]
-        await self._dispatch(receivers, data)
 
     async def _dispatch(self, receivers: Iterable[Subscription], data: object) -> None:
         """Deliver one event to all receivers at the same time."""

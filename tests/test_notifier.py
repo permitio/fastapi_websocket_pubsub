@@ -201,6 +201,32 @@ async def test_two_callbacks_of_one_subscriber_are_each_called_once() -> None:
     assert len(received) == 2
 
 
+async def test_all_topics_is_skipped_only_for_the_connection_that_holds_the_topic() -> None:
+    notifier = EventNotifier()
+    received: list[str] = []
+
+    async def subscribe(name: str, topic: str, channel: RpcChannel | None) -> None:
+        async def receive(_subscription: Subscription, _data: object) -> None:
+            received.append(f"{name} {topic}")
+
+        await notifier.subscribe("same", topic, receive, channel)
+
+    # Two connections, and callbacks of this server.
+    first, second = rpc_channel(), rpc_channel()
+    await subscribe("first", "orders", first)
+    await subscribe("first", ALL_TOPICS, first)
+    await subscribe("second", ALL_TOPICS, second)
+    await subscribe("server", "orders", None)
+    await subscribe("server", ALL_TOPICS, None)
+    await notifier.notify("orders")
+    assert sorted(received) == [
+        "first orders",
+        f"second {ALL_TOPICS}",
+        f"server {ALL_TOPICS}",
+        "server orders",
+    ]
+
+
 async def test_peer_subscribing_again_gets_each_message_once() -> None:
     notifier = EventNotifier()
     received: list[int] = []

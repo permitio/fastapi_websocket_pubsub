@@ -18,6 +18,7 @@ from websockets.asyncio.client import connect
 from wire_peer import Peer, open_peer
 
 from fastapi_websocket_pubsub import (
+    ALL_TOPICS,
     DeliveryLimits,
     EventBroadcaster,
     EventNotifier,
@@ -171,6 +172,23 @@ async def test_a_restriction_takes_topics_out_of_a_publication(
         assert await peer.call("publish", topics=["private", "orders"], sync=sync) is True
         assert await published.get() == "orders"
     assert published.empty()
+
+
+async def test_a_peer_with_a_topic_and_all_topics_gets_each_event_once(
+    app: "FastAPI", uri: str
+) -> None:
+    endpoint = PubSubEndpoint()
+    endpoint.register_route(app)
+    async with open_peer(uri) as peer:
+        for topic in (ALL_TOPICS, "orders"):
+            assert await peer.call("subscribe", topics=[topic]) is True
+        await endpoint.publish(["orders", "books"], 1)
+        assert [await peer.event(), await peer.event()] == [("orders", 1), ("books", 1)]
+        assert await peer.call("unsubscribe", topics=["orders"]) is True
+        await endpoint.publish("orders", 2)
+        assert await peer.event() == ("orders", 2)
+        assert await peer.call("ping") == "pong"
+        assert peer.events.empty()
 
 
 async def test_a_refusal_leaves_other_peers_connected(app: "FastAPI", uri: str) -> None:
