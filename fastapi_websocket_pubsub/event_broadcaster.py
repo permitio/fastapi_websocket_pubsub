@@ -8,6 +8,7 @@ from broadcaster import Broadcast, Event
 from fastapi_websocket_rpc.utils import gen_uid
 from pydantic import BaseModel, ValidationError
 
+from fastapi_websocket_pubsub.broadcast_outbox import BroadcastOutbox
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList
 from fastapi_websocket_pubsub.logger import get_logger
 
@@ -67,6 +68,8 @@ class EventBroadcaster:
 
     The reader survives an outage of the backbone, the service behind `broadcast_url`: it
     reconnects with exponential backoff while local subscribers and clients stay connected.
+    Broadcasts that could not be sent are held and sent in order once the backbone is back. One
+    whose connection was lost before the backbone confirmed it may arrive twice.
 
     Args:
         broadcast_url: Backend URL, including the driver scheme.
@@ -79,8 +82,10 @@ class EventBroadcaster:
             further failure, and half of each wait is random.
         backoff_max: Upper bound of that wait, in seconds.
         operation_timeout: Seconds one connect, subscribe, publish or disconnect may take.
-        settle_seconds: Seconds a recovery waits after a reconnect, so that other servers are
-            subscribed again too.
+        settle_seconds: Seconds a recovery waits after a reconnect before it sends the held
+            broadcasts, so that other servers are subscribed again too.
+        buffer_size: Broadcasts to hold during an outage, dropping the oldest first. 0 holds none.
+        buffer_max_bytes: Bytes of serialized broadcasts to hold. 0 holds none.
     """
 
     def __init__(
@@ -96,6 +101,8 @@ class EventBroadcaster:
         backoff_max: float = 30.0,
         operation_timeout: float = 10.0,
         settle_seconds: float = 2.0,
+        buffer_size: int = 10_000,
+        buffer_max_bytes: int = 64 * 1024 * 1024,
     ) -> None:
         self.notifier = notifier
         self._broadcast_url = broadcast_url
@@ -126,6 +133,15 @@ class EventBroadcaster:
         self._disconnect_hooks: Hooks = {}
         self._reconnect_hooks: Hooks = {}
         self._give_up_hooks: Hooks = {}
+        self._outbox = BroadcastOutbox(
+            channel,
+            self._connection,
+            may_replay=self._may_replay,
+            backoff=self._backoff,
+            timeout=operation_timeout,
+            max_entries=buffer_size,
+            max_bytes=buffer_max_bytes,
+        )
         # The event loop keeps only weak references to tasks.
         self._tasks: set[asyncio.Task[None]] = set()
 
@@ -141,7 +157,7 @@ class EventBroadcaster:
         return self._register(self._disconnect_hooks, callback)
 
     def on_reconnect(self, callback: HookCallback) -> Callable[[], None]:
-        """Run a callback once the backbone is back after an outage and has settled.
+        """Run a callback after an outage, once the held broadcasts were sent.
 
         Messages from other servers were missed during the outage, so this is the place to bring
         subscribers up to date. It does not run for the first connection. The reader keeps reading
@@ -186,8 +202,19 @@ class EventBroadcaster:
 
     async def _broadcast(self, subscription: "Subscription", data: object) -> None:
         note = BroadcastNotification(notifier_id=self._id, topics=[subscription.topic], data=data)
-        async with self._broadcast_type(self._broadcast_url) as publisher:
-            await publisher.publish(self._channel, note.model_dump_json())
+        # A local publisher does not wait for a backbone that is known to be down.
+        await self._outbox.send(
+            subscription.topic, note.model_dump_json(), wait=not self._reader_is_offline()
+        )
+
+    def _reader_is_offline(self) -> bool:
+        reader = self._subscription_task
+        return reader is not None and not reader.done() and not self._connected
+
+    def _may_replay(self) -> bool:
+        # A reader that is offline or settling replays after its recovery.
+        settled = asyncio.get_running_loop().time() >= self._settled_at
+        return settled and not self._reader_is_offline()
 
     async def connect(self, *, listen: bool = True, share: bool = True) -> None:
         """Acquire a reader and/or outbound subscription, shared across nested callers.
@@ -367,7 +394,7 @@ class EventBroadcaster:
         self._gap_open = False
         self._settled_at = asyncio.get_running_loop().time() + self._settle_seconds
         logger.info("Broadcast reader subscribed")
-        if self._resync_due and self._recovery is None:
+        if (self._resync_due or self._outbox.is_holding) and self._recovery is None:
             self._recovery = self._spawn(self._recover())
 
     def _note_lost(self, cause: str) -> None:
@@ -380,24 +407,26 @@ class EventBroadcaster:
             self._spawn(self._run_hooks(self._disconnect_hooks))
 
     async def _recover(self) -> None:
-        """Run the reconnect hooks for a gap, and once more if another gap came meanwhile."""
+        """Replay and run the reconnect hooks, once more if another gap came meanwhile."""
         try:
-            await self._resync()
+            await self._replay_and_resync()
         finally:
             self._recovery = None
             async with self._listen_lock:
                 await self._stop_idle_reader()
 
-    async def _resync(self) -> None:
+    async def _replay_and_resync(self) -> None:
         while self._connected:
             gap = self._gap_count
             await asyncio.sleep(self._settled_at - asyncio.get_running_loop().time())
-            # When the subscription was lost again, its next recovery covers this gap too.
             if self._gap_count == gap:
+                await self._outbox.replay()
+            # When the subscription was lost again, its next recovery covers this gap too.
+            if self._gap_count == gap and self._resync_due:
                 self._resync_due = False
                 await self._run_hooks(self._reconnect_hooks)
-                if self._gap_count == gap:
-                    return
+            if self._gap_count == gap:
+                return
 
     def _receive(self, message: str, deliveries: set[asyncio.Task[None]]) -> None:
         try:

@@ -1,13 +1,20 @@
 import asyncio
+import sys
 from contextlib import asynccontextmanager
 from functools import partial
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Self, cast
 
+import aiokafka.errors
+import asyncio_redis.exceptions
+import asyncpg
+import broadcaster
 import pytest
 from broadcaster import Broadcast, Event
 from typing_extensions import override
 
 from fastapi_websocket_pubsub import EventBroadcaster, EventNotifier, PubSubClient, PubSubEndpoint
+from fastapi_websocket_pubsub.broadcast_outbox import is_transport_error
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 
 if TYPE_CHECKING:
@@ -28,9 +35,11 @@ class Backbone:
         self.up = True
         self.attempts = 0
         self.open_connections = 0
+        self.publish_attempts = 0
         self.published: list[str] = []
         self.readers: list[asyncio.Queue[str | None]] = []
         self.flapping = False
+        self.max_message = 8000
 
     def cut(self) -> None:
         self.up = False
@@ -88,7 +97,11 @@ class FakeConnection:
 
     async def publish(self, channel: str, message: str) -> None:
         assert channel == "orders"
+        self.backbone.publish_attempts += 1
         self.backbone.check()
+        if len(message) > self.backbone.max_message:
+            msg = "private driver detail"
+            raise RuntimeError(msg)
         self.backbone.published.append(message)
         self.backbone.send(message)
 
@@ -115,7 +128,7 @@ class FakeConnection:
 
 
 def make_bridge(
-    backbone: Backbone, connection: type[FakeConnection] = FakeConnection, **options: Any
+    backbone: Backbone, connection: type[FakeConnection] = FakeConnection, /, **options: Any
 ) -> EventBroadcaster:
     transport = cast("type[Broadcast]", cast("object", partial(connection, backbone)))
     options = {"backoff_min": 0.01, "backoff_max": 0.02, "settle_seconds": 0} | options
@@ -416,6 +429,209 @@ async def test_reader_started_again_after_giving_up_recovers_the_gap(backbone: B
         backbone.restore()
         async with bridge:
             await until(lambda: hooks.calls == ["lost", "back", "done"])
+
+
+async def publish(bridge: EventBroadcaster, *data: object) -> None:
+    async with asyncio.timeout(5):
+        for item in data:
+            await bridge.notifier.notify("paid", item)
+
+
+async def test_held_broadcasts_are_sent_in_order_before_the_reconnect_hook(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    bridge = make_bridge(backbone, settle_seconds=0.1)
+    seen_by_hook: list[object] = []
+
+    async def hook() -> None:
+        seen_by_hook.extend(backbone.sent_data())
+
+    bridge.on_reconnect(hook)
+    async with bridge:
+        await publish(bridge, 0)
+        backbone.cut()
+        await publish(bridge, 1, 2)
+        attempts = backbone.attempts
+        await publish(bridge, 3)
+        backbone.restore()
+        await until(lambda: backbone.readers)
+        # Newer broadcasts queue behind the held ones until other servers had time to subscribe.
+        await publish(bridge, 4)
+        assert backbone.sent_data() == [0]
+        assert attempts > 0
+        await until(lambda: seen_by_hook)
+        assert seen_by_hook == [0, 1, 2, 3, 4]
+        await publish(bridge, 5)
+        assert backbone.sent_data() == [0, 1, 2, 3, 4, 5]
+    assert "Sent 4 held broadcasts" in caplog.text
+    assert "private driver detail" not in caplog.text
+    assert "hunter2" not in caplog.text
+
+
+async def test_broadcasts_held_before_the_first_connection_are_sent(backbone: Backbone) -> None:
+    backbone.cut()
+    bridge = make_bridge(backbone)
+    hooks = Hooks(bridge)
+    async with bridge:
+        await publish(bridge, 1, 2)
+        backbone.restore()
+        await until(lambda: backbone.sent_data() == [1, 2])
+        await asyncio.sleep(0.02)
+        assert hooks.calls == []
+
+
+async def test_publish_only_bridge_retries_on_its_own(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+    backbone.cut()
+    async with bridge.get_sharing_context():
+        await publish(bridge, 1, 2)
+        attempts = backbone.attempts
+        await until(lambda: backbone.attempts > attempts + 1)
+    assert bridge.get_reader_task() is None
+    backbone.restore()
+    await until(lambda: backbone.sent_data() == [1, 2])
+    await asyncio.sleep(0.05)
+    assert backbone.sent_data() == [1, 2]
+    assert backbone.open_connections == 0
+
+
+@pytest.mark.parametrize(
+    ("limits", "kept"),
+    [
+        ({"buffer_size": 3}, [4, 5, 6]),
+        ({"buffer_max_bytes": 160}, [5, 6]),
+        ({"buffer_size": 0}, []),
+        ({"buffer_max_bytes": 0}, []),
+    ],
+)
+async def test_full_buffer_drops_the_oldest_and_logs_once(
+    limits: dict[str, int], kept: list[int], caplog: pytest.LogCaptureFixture
+) -> None:
+    backbone = Backbone()
+    # Each of these broadcasts takes 71 bytes.
+    bridge = make_bridge(backbone, **limits)
+    backbone.cut()
+    async with bridge.get_sharing_context():
+        await publish(bridge, *range(1, 7))
+        assert caplog.text.count("do not fit in the buffer") == bool(kept)
+        backbone.restore()
+        await until(lambda: backbone.sent_data() == kept)
+        await publish(bridge, 7)
+        await until(lambda: backbone.sent_data() == [*kept, 7])
+
+
+async def test_broadcast_bigger_than_the_buffer_drops_no_other(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone, buffer_max_bytes=160)
+    backbone.cut()
+    async with bridge.get_sharing_context():
+        await publish(bridge, 1, "x" * 200, 2)
+        backbone.restore()
+        await until(lambda: backbone.sent_data() == [1, 2])
+
+
+async def test_burst_larger_than_the_buffer_is_sent_when_the_backbone_works(
+    backbone: Backbone,
+) -> None:
+    bridge = make_bridge(backbone, buffer_size=5)
+    async with bridge.get_sharing_context():
+        await asyncio.gather(*(publish(bridge, number) for number in range(50)))
+    assert backbone.sent_data() == list(range(50))
+    assert backbone.attempts < 50
+
+
+async def test_refused_broadcast_is_dropped_and_not_retried(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture
+) -> None:
+    bridge = make_bridge(backbone)
+    too_big = "secret" * 2000
+    async with bridge.get_sharing_context():
+        await publish(bridge, too_big, 1)
+        assert backbone.sent_data() == [1]
+        backbone.cut()
+        await publish(bridge, 2, too_big, 3)
+        backbone.restore()
+        await until(lambda: backbone.sent_data() == [1, 2, 3])
+    assert caplog.text.count("refused a broadcast on paid") == 2
+    assert "secret" not in caplog.text
+    assert "private driver detail" not in caplog.text
+
+
+async def test_publisher_waits_a_limited_time_for_a_silent_backbone(backbone: Backbone) -> None:
+    class Silent(FakeConnection):
+        @override
+        async def publish(self, channel: str, message: str) -> None:
+            if not self.backbone.up:
+                await asyncio.Event().wait()
+            await super().publish(channel, message)
+
+        @override
+        async def connect(self) -> None:
+            self.backbone.open_connections += 1
+            self.connected = True
+
+    bridge = make_bridge(backbone, Silent, operation_timeout=0.05)
+    received = await collect(bridge)
+    backbone.up = False
+    async with bridge.get_sharing_context():
+        await publish(bridge, 1, 2)
+        assert received == [1, 2]
+        assert backbone.published == []
+        backbone.restore()
+        await until(lambda: backbone.sent_data() == [1, 2])
+
+
+async def test_cancelled_publisher_does_not_stop_the_broadcasts(backbone: Backbone) -> None:
+    release = asyncio.Event()
+
+    class Slow(FakeConnection):
+        @override
+        async def publish(self, channel: str, message: str) -> None:
+            await release.wait()
+            await super().publish(channel, message)
+
+    bridge = make_bridge(backbone, Slow)
+    async with bridge.get_sharing_context():
+        first = asyncio.create_task(publish(bridge, 1))
+        await until(lambda: backbone.open_connections)
+        second = asyncio.create_task(publish(bridge, 2))
+        await asyncio.sleep(0.01)
+        first.cancel()
+        await asyncio.wait({first})
+        release.set()
+        await second
+    assert backbone.sent_data() == [1, 2]
+
+
+def test_transport_errors_of_the_drivers(monkeypatch: pytest.MonkeyPatch) -> None:
+    redis_errors = ModuleType("redis.exceptions")
+    lost = type("ConnectionError", (Exception,), {})
+    monkeypatch.setattr(redis_errors, "ConnectionError", lost, raising=False)
+    monkeypatch.setattr(redis_errors, "TimeoutError", type("Slow", (Exception,), {}), raising=False)
+    monkeypatch.setitem(sys.modules, "redis.exceptions", redis_errors)
+    ended = type("BroadcastDisconnected", (Exception,), {})
+    monkeypatch.setattr(broadcaster, "BroadcastDisconnected", ended, raising=False)
+    for error in [
+        ConnectionResetError(),
+        TimeoutError(),
+        asyncpg.InterfaceError("connection is closed"),
+        asyncpg.ConnectionDoesNotExistError(),
+        asyncpg.AdminShutdownError(),
+        asyncpg.TooManyConnectionsError(),
+        aiokafka.errors.KafkaConnectionError(),
+        aiokafka.errors.KafkaTimeoutError(),
+        asyncio_redis.exceptions.ConnectionLostError(None),
+        lost(),
+        ended(),
+    ]:
+        assert is_transport_error(error), error
+    for error in [
+        # What Postgres answers to a NOTIFY payload of 8000 bytes or more.
+        asyncpg.InvalidParameterValueError(),
+        aiokafka.errors.MessageSizeTooLargeError(),
+        RuntimeError(),
+    ]:
+        assert not is_transport_error(error), error
 
 
 async def test_url_that_can_never_work_is_not_retried() -> None:
