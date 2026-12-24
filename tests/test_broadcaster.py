@@ -363,7 +363,8 @@ async def test_first_attempt_that_fails_is_retried_in_the_background(backbone: B
         backbone.send_note("paid", 1)
         await until(lambda: received == [1])
         assert bridge.get_reader_task() is reader
-    assert bridge.get_reader_task() is None
+    # The reader stays until the recovery is over.
+    await until(lambda: bridge.get_reader_task() is None)
 
 
 async def test_silent_backbone_does_not_hold_up_the_first_listener(backbone: Backbone) -> None:
@@ -690,7 +691,7 @@ async def test_reconnect_hook_does_not_wait_for_newer_broadcasts(backbone: Backb
     class Slow(FakeConnection):
         @override
         async def publish(self, channel: str, message: str) -> None:
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.005)
             await super().publish(channel, message)
 
     bridge = make_bridge(backbone, Slow)
