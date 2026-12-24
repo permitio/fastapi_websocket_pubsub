@@ -54,6 +54,10 @@ class _Outgoing:
     settled: asyncio.Event = field(default_factory=asyncio.Event)
 
 
+# A client chooses its topics, and the length of a topic can be why the broker refuses it.
+MAX_TOPICS_LOGGED = 200
+
+
 class BroadcastOutbox:
     """A FIFO of outgoing broadcasts, sent by one sender at a time.
 
@@ -155,8 +159,9 @@ class BroadcastOutbox:
                     self._queued_bytes += outgoing.size
                     raise
                 get_logger("EventBroadcaster").warning(
-                    f"The broker refused a broadcast on {outgoing.topics} of {outgoing.size} "
-                    f"bytes ({type(exc).__name__}). Dropped"
+                    f"The broker refused a broadcast on "
+                    f"{str(outgoing.topics)[:MAX_TOPICS_LOGGED]} of {outgoing.size} bytes "
+                    f"({type(exc).__name__}). Dropped"
                 )
             outgoing.settled.set()
         # No await since the queue was seen empty, so nothing was held behind it meanwhile.

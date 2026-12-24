@@ -623,6 +623,15 @@ async def test_refused_broadcast_is_dropped_and_not_retried(
     assert "private driver detail" not in caplog.text
 
 
+async def test_log_line_of_a_refused_broadcast_is_short(caplog: pytest.LogCaptureFixture) -> None:
+    bridge = make_bridge(Backbone())
+    async with bridge.get_sharing_context():
+        await bridge.notifier.notify("orders" * 2000, 1)
+    [record] = caplog.records
+    assert "refused a broadcast on ['ordersorders" in record.message
+    assert len(record.message) < 400
+
+
 async def test_publisher_waits_a_limited_time_for_a_silent_backbone(backbone: Backbone) -> None:
     class Silent(FakeConnection):
         @override
