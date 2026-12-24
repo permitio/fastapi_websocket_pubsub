@@ -152,9 +152,34 @@ jobs:
           python -m coverage json -o "$RUNNER_TEMP/coverage.json"
           python .github/scripts/check-coverage.py "$RUNNER_TEMP/coverage.json"
 
+  integration:
+    name: Integration tests with Postgres and Redis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          require-checksums: true
+          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
+          python-version: '3.14.10'
+          enable-cache: false
+      - run: uv sync --locked --all-extras
+      - name: Start Postgres and Redis
+        id: services
+        run: docker compose up --wait --wait-timeout 120
+      - run: uv run --locked --all-extras pytest -q --no-cov -m integration
+      - name: Shut down the test services
+        if: always() && steps.services.outcome != 'skipped'
+        run: docker compose down --volumes
+
   build:
     name: Build and install the distributions
-    needs: [check, test]
+    needs: [check, test, integration]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:

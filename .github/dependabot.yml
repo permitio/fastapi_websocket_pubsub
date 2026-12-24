@@ -50,6 +50,18 @@ updates:
       action-security:
         applies-to: security-updates
         patterns: ['*']
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: deps }
+    groups:
+      compose-minor-and-patch:
+        update-types: [minor, patch]
+      compose-security:
+        applies-to: security-updates
+        patterns: ['*']
   - package-ecosystem: pre-commit
     directory: /
     schedule: { interval: weekly, day: monday }

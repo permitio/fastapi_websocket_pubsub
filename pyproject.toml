@@ -88,11 +88,14 @@ testpaths = ["tests"]
 strict = true
 filterwarnings = ["error"]
 timeout = "30"
-markers = ["wire_compat: installs released packages from PyPI to talk to this checkout"]
+markers = [
+    "integration: needs the services of docker-compose.yaml",
+    "wire_compat: installs released packages from PyPI to talk to this checkout",
+]
 addopts = [
     # The plugin of anyio fails to load on its older versions. The tests use pytest-asyncio.
     "-p", "no:anyio",
-    "-m", "not wire_compat",
+    "-m", "not integration and not wire_compat",
     "--cov=fastapi_websocket_pubsub",
     "--cov-report=term-missing",
     "--cov-report=xml:coverage.xml",

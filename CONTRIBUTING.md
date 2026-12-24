@@ -40,6 +40,20 @@ server and as the client.
 uv run --locked --all-extras pytest -q --no-cov -m wire_compat
 ```
 
+The tests with the marker `integration` share events between two servers through a real Postgres
+and Redis. They need Docker Compose, and CI runs them too.
+
+```sh
+docker compose up --wait
+uv run --locked --all-extras pytest -q --no-cov -m integration
+docker compose down --volumes
+```
+
+If a port is taken, set another one and the URL that goes with it before you start the services:
+`PUBSUB_REDIS_PORT=16379` with `PUBSUB_REDIS_URL=redis://127.0.0.1:16379`, or
+`PUBSUB_POSTGRES_PORT=15432` with
+`PUBSUB_POSTGRES_URL=postgres://postgres:postgres@127.0.0.1:15432/pubsub`.
+
 The tests report branch coverage. CI also tests the lowest direct and highest compatible
 dependency versions and checks that the built wheel imports in a clean environment.
 To try the examples, run the following commands in separate terminals in order. Wait for
