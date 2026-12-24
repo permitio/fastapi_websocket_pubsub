@@ -1,5 +1,6 @@
 import asyncio
 import random
+import re
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -269,6 +270,22 @@ async def test_reader_survives_an_outage(
     assert "Broadcast connection failed (ConnectionError)" in caplog.text
     assert "private driver detail" not in caplog.text
     assert "hunter2" not in caplog.text
+
+
+async def test_log_says_how_long_the_subscription_was_lost(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    async with make_bridge(backbone):
+        backbone.cut()
+        await asyncio.sleep(0.2)
+        backbone.restore()
+        await until(lambda: backbone.readers)
+        await until(lambda: "subscribed again" in caplog.text)
+    lines = [line for line in caplog.messages if "reader subscribed" in line]
+    assert lines[0] == "Broadcast reader subscribed"
+    [seconds] = re.findall(r"subscribed again after ([0-9.]+)s without a subscription", lines[1])
+    assert 0.1 <= float(seconds) < 5
 
 
 async def test_first_attempt_that_fails_is_retried_in_the_background(backbone: Backbone) -> None:

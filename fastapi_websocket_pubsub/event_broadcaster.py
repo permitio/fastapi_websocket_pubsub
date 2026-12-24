@@ -122,8 +122,8 @@ class EventBroadcaster:
         self._subscription_task: asyncio.Task[None] | None = None
         self.listening_broadcast_channel: Broadcast | None = None
         self._connected = False
-        # The subscription was lost and is not back yet.
-        self._gap_open = False
+        # When the subscription was lost, until it is back.
+        self._lost_at: float | None = None
         self._gap_count = 0
         # A lost subscription whose on_reconnect hooks have not started yet.
         self._resync_due = False
@@ -171,7 +171,7 @@ class EventBroadcaster:
         False without a reader, before the first connection, and after the reader gave up.
         `on_reconnect` follows such a gap, unless the reader stops or gives up first.
         """
-        return self._reader_is_running() and self._gap_open
+        return self._reader_is_running() and self._lost_at is not None
 
     @property
     def gap_count(self) -> int:
@@ -420,7 +420,8 @@ class EventBroadcaster:
         return task
 
     def _forget_reader(self) -> asyncio.Task[None] | None:
-        self._connected = self._gap_open = self._resync_due = False
+        self._connected = self._resync_due = False
+        self._lost_at = None
         task, self._subscription_task = self._subscription_task, None
         return task
 
@@ -516,16 +517,20 @@ class EventBroadcaster:
     def _note_subscribed(self, channel: Broadcast) -> None:
         self.listening_broadcast_channel = channel
         self._connected = True
-        self._gap_open = False
-        self._settled_at = asyncio.get_running_loop().time() + self._settle_seconds
-        get_logger("EventBroadcaster").info("Broadcast reader subscribed")
+        now = asyncio.get_running_loop().time()
+        gap = ""
+        if self._lost_at is not None:
+            gap = f" again after {now - self._lost_at:.1f}s without a subscription"
+        self._lost_at = None
+        self._settled_at = now + self._settle_seconds
+        get_logger("EventBroadcaster").info(f"Broadcast reader subscribed{gap}")
         if (self._resync_due or self._outbox.is_holding) and self._recovery is None:
             self._recovery = self._spawn(self._recover())
 
     def _note_lost(self, cause: str) -> None:
         get_logger("EventBroadcaster").warning(f"Broadcast connection lost ({cause}). Reconnecting")
         self._connected = False
-        self._gap_open = True
+        self._lost_at = asyncio.get_running_loop().time()
         self._gap_count += 1
         if not self._resync_due:
             self._resync_due = True
