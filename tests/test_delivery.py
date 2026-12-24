@@ -391,6 +391,27 @@ async def test_failed_delivery_does_not_stop_the_next(caplog: pytest.LogCaptureF
     assert "private detail" not in line
 
 
+async def test_delivery_that_ends_as_cancelled_is_settled(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    notifier = WebSocketRpcEventNotifier()
+    peer = Peer(notifier)
+
+    async def cancelled(_subscription: Subscription, data: object) -> None:
+        if data == 1:
+            raise asyncio.CancelledError
+        peer.received.put_nowait(data)
+
+    await notifier.subscribe(peer.id, "orders", cancelled, peer)
+    await notifier.notify("orders", 1)
+    await notifier.notify("orders", 2)
+    assert await peer.received.get() == 2
+    await drain()
+    assert notifier.pending(peer).messages == 0
+    [line] = warnings(caplog)
+    assert "CancelledError" in line
+
+
 async def test_forget_drops_the_queue_of_a_connected_peer() -> None:
     notifier = WebSocketRpcEventNotifier()
     peer = await join(notifier, reading=False)

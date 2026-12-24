@@ -63,6 +63,50 @@ async def test_slow_subscriber_does_not_delay_other_subscribers() -> None:
     assert received == [("orders", 42)]
 
 
+async def test_callback_that_ends_as_cancelled_stops_nobody_else(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    notifier = EventNotifier()
+    received: list[object] = []
+
+    async def await_a_cancelled_task(_subscription: Subscription, _data: object) -> None:
+        task = asyncio.create_task(asyncio.Event().wait())
+        task.cancel()
+        await task
+
+    async def receive(_subscription: Subscription, data: object) -> None:
+        await asyncio.sleep(0.01)
+        received.append(data)
+
+    await notifier.subscribe("broken", "orders", await_a_cancelled_task)
+    await notifier.subscribe("local", "orders", receive)
+    await notifier.notify("orders", 1)
+    assert received == [1]
+    assert "Subscriber broken callback for orders failed (CancelledError)" in caplog.text
+
+
+async def test_cancelled_publisher_cancels_the_callbacks_it_waits_for() -> None:
+    notifier = EventNotifier()
+    started = asyncio.Event()
+    ended: list[type[BaseException]] = []
+
+    async def hang(_subscription: Subscription, _data: object) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError as error:
+            ended.append(type(error))
+            raise
+
+    await notifier.subscribe("local", "orders", hang)
+    publisher = asyncio.create_task(notifier.notify("orders"))
+    await started.wait()
+    publisher.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await publisher
+    assert ended == [asyncio.CancelledError]
+
+
 async def test_wildcard_keeps_original_subscription_and_excludes_sender() -> None:
     notifier = EventNotifier()
     received: list[str] = []

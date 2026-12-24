@@ -41,6 +41,12 @@ class Subscription(BaseModel):
 Subscribers = dict[SubscriberId, list[Subscription]]
 
 
+def is_cancelled(error: BaseException) -> bool:
+    """Whether an error cancels the current task, and not only what a callback waited for."""
+    task = asyncio.current_task()
+    return isinstance(error, asyncio.CancelledError) and (task is None or task.cancelling() > 0)
+
+
 class EventNotifier:
     """Maintain local topic subscriptions and dispatch events on the current event loop."""
 
@@ -246,7 +252,9 @@ class EventNotifier:
         """Deliver an event without letting an application callback block other subscribers."""
         try:
             await self.deliver(subscription, data)
-        except Exception as exc:  # noqa: BLE001 - arbitrary callback errors must be isolated.
+        except (Exception, asyncio.CancelledError) as exc:
+            if is_cancelled(exc):
+                raise
             get_logger("EventNotifier").warning(
                 f"Subscriber {subscriber_id} callback for {topic} failed ({type(exc).__name__})"
             )
