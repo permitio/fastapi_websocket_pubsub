@@ -64,6 +64,11 @@ class _Outgoing:
 
 # A client chooses its topics, and the length of a topic can be why the broker refuses it.
 MAX_TOPICS_LOGGED = 200
+DEFAULT_MAX_ENTRIES = 10_000
+DEFAULT_MAX_BYTES = 64 * 1024 * 1024
+# How many times the buffer may wait for a broker that has not failed. A burst needs more
+# room than an outage, because it is over sooner.
+BURST_FACTOR = 4
 
 
 class BroadcastOutbox:
@@ -72,7 +77,7 @@ class BroadcastOutbox:
     After a transport failure, or when its owner calls `hold`, the outbox holds what it could not
     send, within its limits, and newer broadcasts queue behind. The owner calls `replay`, and a
     timer retries as well. The limits also apply to broadcasts that a slow broker keeps waiting
-    for longer than the timeout.
+    for longer than the timeout. At most 4 times the limits wait before that.
 
     Args:
         channel: Broker channel to publish on.
@@ -80,8 +85,8 @@ class BroadcastOutbox:
         may_replay: Whether the timer may replay now.
         backoff: Seconds to wait after a number of failures in a row.
         timeout: Seconds one publish may take, and the longest a publisher waits.
-        max_entries: Broadcasts to hold. 0 holds none.
-        max_bytes: Bytes of payload to hold. 0 holds none.
+        max_entries: Broadcasts to hold. 0 holds none, and 4 times the default may wait.
+        max_bytes: Bytes of payload to hold. 0 holds none, and 4 times the default may wait.
     """
 
     def __init__(
@@ -102,6 +107,8 @@ class BroadcastOutbox:
         self._timeout = timeout
         self._max_entries = max_entries
         self._max_bytes = max_bytes
+        self._burst_entries = BURST_FACTOR * (max(max_entries, 0) or DEFAULT_MAX_ENTRIES)
+        self._burst_bytes = BURST_FACTOR * (max(max_bytes, 0) or DEFAULT_MAX_BYTES)
         self._queue: deque[_Outgoing] = deque()
         self._queued_bytes = 0
         # The last one queued, until the queue is sent.
@@ -140,7 +147,7 @@ class BroadcastOutbox:
             self._hold(outgoing)
             return
         self._append(outgoing)
-        self._drop_overdue()
+        self._limit_waiting()
         self._start_sender()
         if wait:
             with suppress(TimeoutError):
@@ -268,11 +275,16 @@ class BroadcastOutbox:
             )
         self._dropped += dropped
 
-    def _drop_overdue(self) -> None:
-        """Keep a broker that answers, but too slowly, from growing the queue without limit."""
+    def _limit_waiting(self) -> None:
+        """Keep a broker that is too slow, or silent, from growing the queue without limit."""
         now = asyncio.get_running_loop().time()
-        while self._queue[0].deadline <= now and (
-            len(self._queue) > self._max_entries or self._queued_bytes > self._max_bytes
+        # The newest one always stays, so that a broadcast larger than the buffer can be sent.
+        while len(self._queue) > 1 and (
+            self._is_queue_past(self._burst_entries, self._burst_bytes)
+            or (
+                self._queue[0].deadline <= now
+                and self._is_queue_past(self._max_entries, self._max_bytes)
+            )
         ):
             self._pop_oldest().finish()
             if not self._dropped:
@@ -281,6 +293,9 @@ class BroadcastOutbox:
                     "oldest first"
                 )
             self._dropped += 1
+
+    def _is_queue_past(self, entries: int, size: int) -> bool:
+        return len(self._queue) > entries or self._queued_bytes > size
 
     def _append(self, outgoing: _Outgoing) -> None:
         self._queue.append(outgoing)

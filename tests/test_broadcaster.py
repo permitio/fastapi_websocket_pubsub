@@ -846,7 +846,7 @@ async def test_broadcast_bigger_than_the_buffer_drops_no_other(backbone: Backbon
 async def test_burst_larger_than_the_buffer_is_sent_when_the_backbone_works(
     backbone: Backbone,
 ) -> None:
-    bridge = make_bridge(backbone, buffer_size=5)
+    bridge = make_bridge(backbone, buffer_size=15)
     async with bridge.get_sharing_context():
         await asyncio.gather(*(publish(bridge, number) for number in range(50)))
     assert backbone.sent_data() == list(range(50))
@@ -878,6 +878,49 @@ async def test_broadcasts_do_not_pile_up_behind_a_slow_backbone(
     assert sent == sorted(sent)
     assert len(sent) < 45
     assert caplog.text.count("The broker is too slow") == 1
+
+
+@pytest.mark.parametrize("limits", [{"buffer_size": 3}, {"buffer_max_bytes": 3 * 1100}])
+async def test_a_burst_queues_at_most_four_buffers(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture, limits: dict[str, Any]
+) -> None:
+    broker_answers = asyncio.Event()
+
+    class Silent(FakeConnection):
+        @override
+        async def connect(self) -> None:
+            await broker_answers.wait()
+            await super().connect()
+
+    bridge = make_bridge(backbone, Silent, **limits)
+    # A broadcast has about 100 bytes besides this.
+    padding = "x" * 1000
+    async with bridge.get_sharing_context():
+        publishers = [
+            asyncio.create_task(publish(bridge, [number, padding])) for number in range(50)
+        ]
+        # The publishers of dropped broadcasts do not wait for the broker.
+        await until(lambda: sum(publisher.done() for publisher in publishers) == 38)
+        broker_answers.set()
+        await asyncio.gather(*publishers)
+    assert backbone.sent_data() == [[number, padding] for number in range(38, 50)]
+    assert caplog.text.count("The broker is too slow") == 1
+
+
+@pytest.mark.parametrize(
+    ("limits", "size"),
+    [({"buffer_size": 0}, 1), ({"buffer_max_bytes": 0}, 1), ({"buffer_max_bytes": 10}, 1000)],
+)
+async def test_a_working_backbone_gets_broadcasts_larger_than_the_buffer(
+    backbone: Backbone, limits: dict[str, Any], size: int
+) -> None:
+    bridge = make_bridge(backbone, **limits)
+    async with bridge.get_sharing_context():
+        for _ in range(3):
+            await publish(bridge, "x" * size)
+        if 0 in limits.values():
+            await asyncio.gather(*(publish(bridge, "x") for _ in range(50)))
+    assert len(backbone.sent_data()) == (53 if 0 in limits.values() else 3)
 
 
 async def test_refused_broadcast_is_dropped_and_not_retried(
