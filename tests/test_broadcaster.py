@@ -988,6 +988,32 @@ async def test_reader_gives_up_after_max_retries(backbone: Backbone, *, flapping
             assert backbone.readers
 
 
+async def test_give_up_hook_outlives_the_last_client(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone, max_retries=1)
+    hooks = Hooks(bridge)
+    finished = asyncio.Event()
+
+    async def disconnect_clients() -> None:
+        # A client's connection leaves the bridge in the task that serves it.
+        await asyncio.create_task(bridge.close())
+        await asyncio.sleep(0.01)
+        finished.set()
+
+    remove = bridge.on_give_up(disconnect_clients)
+    await bridge.connect()
+    backbone.cut()
+    async with asyncio.timeout(1):
+        await finished.wait()
+    await until(lambda: bridge.get_reader_task() is None)
+    remove()
+    backbone.restore()
+    # The gap ended with the last client, as it does for a reader that is stopped.
+    async with bridge:
+        assert bridge.is_connected
+        await asyncio.sleep(0.02)
+        assert hooks.calls == ["lost"]
+
+
 async def test_time_to_close_a_connection_does_not_count_as_a_session(backbone: Backbone) -> None:
     class SlowToClose(FakeConnection):
         @override

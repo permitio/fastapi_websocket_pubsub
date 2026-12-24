@@ -130,6 +130,8 @@ class EventBroadcaster:
         self._gap_count = 0
         # A lost subscription whose on_reconnect hooks have not started yet.
         self._resync_due = False
+        # The on_give_up hooks run, in the reader task.
+        self._giving_up = False
         self._settled_at = 0.0
         self._recovery: asyncio.Task[None] | None = None
         self._disconnect_run: asyncio.Task[None] | None = None
@@ -220,7 +222,7 @@ class EventBroadcaster:
         """Run a callback when `max_retries` attempts in a row failed, before the reader ends.
 
         The reader task ends once the callbacks returned, so a callback may wait, for example to
-        space out the restarts of a server.
+        space out the restarts of a server. It keeps running even if it disconnects every client.
 
         Returns:
             A function that removes the callback.
@@ -407,14 +409,18 @@ class EventBroadcaster:
         return self._subscription_task
 
     async def _stop_idle_reader(self) -> None:
-        # A recovery may disconnect the last client. The reader stays until it is over.
-        if self._listen_count or self._recovery is not None:
+        # The hooks may disconnect the last client. The reader stays until they are over.
+        if self._listen_count or self._recovery is not None or self._giving_up:
             return
-        self._connected = self._gap_open = self._resync_due = False
-        task, self._subscription_task = self._subscription_task, None
+        task = self._forget_reader()
         if task is not None:
             task.cancel()
             await asyncio.wait({task})
+
+    def _forget_reader(self) -> asyncio.Task[None] | None:
+        self._connected = self._gap_open = self._resync_due = False
+        task, self._subscription_task = self._subscription_task, None
+        return task
 
     def get_reader_task(self) -> asyncio.Task[None] | None:
         """Get the shared reader task, if one was started."""
@@ -440,7 +446,7 @@ class EventBroadcaster:
                     get_logger("EventBroadcaster").error(
                         f"Broadcast reader gave up after {failures} failed attempts"
                     )
-                    await self._run_hooks(self._give_up_hooks)
+                    await self._give_up()
                     return
                 await asyncio.sleep(self._backoff(failures))
         except asyncio.CancelledError:
@@ -451,6 +457,15 @@ class EventBroadcaster:
             raise
         finally:
             attempted.set()
+
+    async def _give_up(self) -> None:
+        self._giving_up = True
+        try:
+            await self._run_hooks(self._give_up_hooks)
+        finally:
+            self._giving_up = False
+        if not self._listen_count:
+            self._forget_reader()
 
     async def _read_session(self, attempted: asyncio.Event) -> bool:
         """Subscribe once and read until the connection ends. Return whether the session held."""
