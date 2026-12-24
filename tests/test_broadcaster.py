@@ -720,6 +720,35 @@ async def test_publisher_waits_a_limited_time_for_a_silent_backbone(backbone: Ba
         await until(lambda: backbone.sent_data() == [1, 2])
 
 
+async def test_publisher_does_not_wait_until_a_silent_connection_closed() -> None:
+    backbone = Backbone()
+    closed = asyncio.Event()
+    silent = True
+
+    class Silent(FakeConnection):
+        @override
+        async def publish(self, channel: str, message: str) -> None:
+            if silent:
+                await asyncio.Event().wait()
+            await super().publish(channel, message)
+
+        @override
+        async def disconnect(self) -> None:
+            try:
+                if silent:
+                    await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+    bridge = make_bridge(backbone, Silent, operation_timeout=0.3)
+    async with bridge.get_sharing_context():
+        await publish(bridge, 1, 2, 3)
+        assert not closed.is_set()
+        silent = False
+        # The replay waits for the connection to close, and is not lost.
+        await until(lambda: backbone.sent_data() == [1, 2, 3])
+
+
 async def test_cancelled_publisher_does_not_stop_the_broadcasts(backbone: Backbone) -> None:
     release = asyncio.Event()
 

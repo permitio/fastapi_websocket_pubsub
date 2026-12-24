@@ -149,8 +149,11 @@ class BroadcastOutbox:
             try:
                 async with self._connect() as connection:
                     await self._drain(connection)
-            except Exception as exc:  # noqa: BLE001 - whatever failed, the queue is kept.
+            except Exception as exc:  # noqa: BLE001 - no connection, so the queue is kept.
                 self._hold_all(exc)
+            if self._holding:
+                # Not sooner, because a replay needs this task to be over.
+                self._schedule_replay()
                 return
 
     async def _drain(self, connection: "Broadcast") -> None:
@@ -161,11 +164,13 @@ class BroadcastOutbox:
                 async with asyncio.timeout(self._timeout):
                     await connection.publish(self._channel, outgoing.payload)
                 sent += 1
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - what else a driver raises is a refusal.
                 if is_transport_error(exc):
                     self._queue.appendleft(outgoing)
                     self._queued_bytes += outgoing.size
-                    raise
+                    # Before the connection closes, which takes long when it is silent.
+                    self._hold_all(exc)
+                    return
                 get_logger("EventBroadcaster").warning(
                     f"The broker refused a broadcast on "
                     f"{str(outgoing.topics)[:MAX_TOPICS_LOGGED]} of {outgoing.size} bytes "
@@ -192,7 +197,6 @@ class BroadcastOutbox:
         )
         if self._queue:
             self._holding = True
-            self._schedule_replay()
         else:
             self._end_episode()
 
