@@ -198,8 +198,9 @@ connected.
   of `on_disconnect` must return: the ones of `on_reconnect` and `on_give_up` wait for them. A
   broker that cannot be reached when the first client arrives counts as an outage too.
 - **Events of this server are held** during an outage, up to 10,000 messages and 64 MiB. Before,
-  they were lost. The bridge sends them in order `settle_seconds` after the reconnect, 2 by
-  default. New events wait until then too, so other servers get them late instead of missing them.
+  they were lost. The bridge sends them in order 2 to 5 seconds after the reconnect, later after a
+  longer outage. `settle_seconds` and `backoff_max` set these times. New events wait until then
+  too, so that other servers get them late instead of missing them.
   Clients of this server get every event at once. A held event can arrive twice. Set
   `buffer_size=0` to hold none.
 - **A slow broker can lose events.** When events wait for longer than `operation_timeout`, the

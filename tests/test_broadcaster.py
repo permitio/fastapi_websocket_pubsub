@@ -770,6 +770,52 @@ async def test_broadcasts_queued_when_the_subscription_is_lost_wait_too(
         assert backbone.sent_data() == [0, 1, 2, 3]
 
 
+async def test_replay_waits_as_long_as_another_server_may_need_to_reconnect(
+    backbone: Backbone,
+) -> None:
+    now = asyncio.get_running_loop().time
+    subscribed: list[float] = []
+    sent: list[float] = []
+
+    class Timed(FakeConnection):
+        @override
+        @asynccontextmanager
+        async def subscribe(self, channel: str) -> "AsyncGenerator[AsyncIterator[Event]]":
+            async with super().subscribe(channel) as events:
+                subscribed.append(now())
+                yield events
+
+        @override
+        async def publish(self, channel: str, message: str) -> None:
+            await super().publish(channel, message)
+            sent.append(now())
+
+    bridge = make_bridge(backbone, Timed, backoff_min=0.1, backoff_max=0.8, buffer_size=2)
+    hooks = Hooks(bridge)
+    async with bridge:
+        backbone.cut()
+        attempts = backbone.attempts
+        await until(lambda: hooks.calls == ["lost"])
+        # The third wait is at most 0.4 seconds. With shorter random waits before it, another
+        # server is in its fourth one by now, which is at most 0.8 seconds.
+        await until(lambda: backbone.attempts >= attempts + 2)
+        backbone.restore()
+        await until(lambda: bridge.is_connected)
+        await publish(bridge, 1, 2, 3)
+        await until(lambda: "done" in hooks.calls)
+        assert backbone.sent_data() == [2, 3]
+        assert sent[0] - subscribed[-1] >= 0.8
+
+        # A short outage after a long one has short waits again.
+        sent.clear()
+        backbone.send_note("paid", "resets the backoff")
+        await asyncio.sleep(0.02)
+        await reconnect(backbone)
+        await publish(bridge, 4)
+        await until(lambda: sent)
+        assert 0.1 <= sent[0] - subscribed[-1] < 0.8
+
+
 @pytest.mark.parametrize("limits", [{"buffer_size": 0}, {"buffer_max_bytes": 0}])
 async def test_without_a_buffer_a_lost_subscription_delays_no_broadcast(
     backbone: Backbone, limits: dict[str, Any]
@@ -1498,8 +1544,7 @@ async def test_give_up_hook_outlives_the_last_client(backbone: Backbone) -> None
     remove = bridge.on_give_up(disconnect_clients)
     await bridge.connect()
     backbone.cut()
-    async with asyncio.timeout(1):
-        await finished.wait()
+    await until(finished.is_set)
     await until(lambda: bridge.get_reader_task() is None)
     remove()
     backbone.restore()

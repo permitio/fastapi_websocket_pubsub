@@ -66,9 +66,10 @@ class EventBroadcaster:
     The reader survives an outage of the backbone, the service behind `broadcast_url`: it
     reconnects with exponential backoff while local subscribers and clients stay connected.
     Broadcasts that could not be sent are held and sent in order once the backbone is back. So are
-    new ones from the loss of a subscription until `settle_seconds` after the reconnect, because
-    other servers may have lost theirs too. One whose connection was lost before the backbone
-    confirmed it may arrive twice.
+    new ones from the loss of a subscription until some time after the reconnect, because other
+    servers may have lost theirs too. That time is `settle_seconds`, or the longest wait between
+    two attempts in this outage if that is more. A broadcast whose connection was lost before the
+    backbone confirmed it may arrive twice.
 
     Use one bridge for a notifier and a channel, also for several endpoints. Two of them would
     take each other's events for local ones and send them again without end.
@@ -86,8 +87,9 @@ class EventBroadcaster:
         backoff_max: Upper bound of that wait, in seconds.
         operation_timeout: Seconds one connect, subscribe, publish or disconnect may take, and
             callbacks that still handle events when the last listener leaves.
-        settle_seconds: Seconds a recovery waits after a reconnect before it sends the held
-            broadcasts, so that other servers are subscribed again too.
+        settle_seconds: Least time in seconds that a recovery waits after a reconnect before it
+            sends the held broadcasts, so that other servers are subscribed again too. After an
+            outage with longer waits between the attempts, it waits up to `backoff_max`.
         buffer_size: Broadcasts to hold during an outage, or for longer than `operation_timeout`
             behind a slow backbone, dropping the oldest first. 0 turns the buffer off. In a
             burst, 4 times as many may wait for the backbone, and at least 1,000.
@@ -109,7 +111,7 @@ class EventBroadcaster:
         is_publish_only: bool = False,
         max_retries: int = 0,
         backoff_min: float = 0.5,
-        backoff_max: float = 30.0,
+        backoff_max: float = 5.0,
         operation_timeout: float = 10.0,
         settle_seconds: float = 2.0,
         buffer_size: int = 10_000,
@@ -144,6 +146,8 @@ class EventBroadcaster:
         self._resync_due = False
         # The on_give_up hooks run, in the reader task.
         self._giving_up = False
+        # How long another server may still wait before its next attempt, in the same outage.
+        self._longest_wait = 0.0
         self._settled_at = 0.0
         self._recovery: asyncio.Task[None] | None = None
         self._disconnect_run: asyncio.Task[None] | None = None
@@ -473,6 +477,7 @@ class EventBroadcaster:
     def _forget_reader(self) -> asyncio.Task[None] | None:
         self._connected = self._resync_due = False
         self._lost_at = None
+        self._longest_wait = 0.0
         task, self._subscription_task = self._subscription_task, None
         return task
 
@@ -507,6 +512,8 @@ class EventBroadcaster:
                     )
                     await self._give_up()
                     return
+                # Waits are random, so another server may be one attempt ahead of this one.
+                self._longest_wait = max(self._longest_wait, self._longest_backoff(failures + 1))
                 wait = self._backoff(failures)
                 get_logger("EventBroadcaster").info(
                     f"Connecting to the broker again in {wait:.1f}s"
@@ -598,7 +605,7 @@ class EventBroadcaster:
         if self._lost_at is not None:
             gap = f" again after {now - self._lost_at:.1f}s without a subscription"
         self._lost_at = None
-        self._settled_at = now + self._settle_seconds
+        self._settled_at = now + max(self._settle_seconds, self._longest_wait)
         get_logger("EventBroadcaster").info(f"Broadcast reader subscribed{gap}")
         if (self._resync_due or self._outbox.is_holding) and self._recovery is None:
             self._recovery = self._spawn(self._recover())
@@ -645,6 +652,7 @@ class EventBroadcaster:
             # When the subscription was lost again, its next recovery covers this gap too.
             if self._gap_count == gap and self._resync_due:
                 self._resync_due = False
+                self._longest_wait = 0.0
                 await self._run_hooks(self._reconnect_hooks)
             if self._gap_count == gap:
                 return
@@ -696,7 +704,10 @@ class EventBroadcaster:
                     f"Closing a broadcast connection failed ({type(exc).__name__})"
                 )
 
-    def _backoff(self, failures: int) -> float:
+    def _longest_backoff(self, failures: int) -> float:
         # The cap on the exponent keeps the float finite after days of failures.
-        wait = min(self._backoff_min * 2.0 ** min(max(failures - 1, 0), 32), self._backoff_max)
+        return min(self._backoff_min * 2.0 ** min(max(failures - 1, 0), 32), self._backoff_max)
+
+    def _backoff(self, failures: int) -> float:
+        wait = self._longest_backoff(failures)
         return random.uniform(wait / 2, wait)  # noqa: S311 - jitter, not a secret.

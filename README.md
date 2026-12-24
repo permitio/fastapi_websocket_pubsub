@@ -180,11 +180,20 @@ with `await bridge.close()` in a `finally` block.
 ### Handle a broker outage
 
 When the broker goes away, clients stay connected and local events still reach them. The bridge
-reconnects with a backoff of up to 30 seconds. It holds the events it could not share, up to
-10,000 messages and 64 MiB, and sends them in order two seconds after the reconnect. New events
-wait with them, because other servers may be reconnecting too. Events from other servers may
-still be missed, so bring subscribers up to date in `on_reconnect`. A broker that cannot be
-reached when the first client arrives counts as an outage too.
+reconnects with a backoff of up to 5 seconds. It holds the events it could not share, up to
+10,000 messages and 64 MiB, and sends them in order 2 to 5 seconds after the reconnect, later
+after a longer outage. New events wait with them, because other servers may be reconnecting too.
+A broker that cannot be reached when the first client arrives counts as an outage too.
+
+A server can still miss events of other servers:
+
+- events sent just before the others noticed the outage, or beyond the limits above
+- events sent before it was back itself, when it took longer than the others, for example
+  because its connection attempt hung or its `backoff_max` is higher
+- events of a server that has no clients at the time, or a publish-only bridge. These do not
+  wait for other servers
+
+So reload in `on_reconnect` what subscribers must not miss:
 
 ```python
 async def resync():
@@ -201,7 +210,7 @@ remove = bridge.on_reconnect(resync)
 | `is_connected`, `in_gap`, `gap_count` | Whether the bridge is subscribed, is in an outage, and how many outages it had. |
 | `is_healthy` | False when clients depend on a reader that gave up. Use it in a health check. |
 | `max_retries`, `backoff_min`, `backoff_max` | Limit the attempts and the waits. The default retries forever. |
-| `operation_timeout`, `settle_seconds` | Limit each broker call, and set the wait before the held events are sent. |
+| `operation_timeout`, `settle_seconds` | Limit each broker call, and set the least wait before the held events are sent. |
 | `buffer_size`, `buffer_max_bytes` | Limit the events held in an outage or behind a slow broker. Set either to 0 to hold none. In a burst, up to 4 times as many may wait for the broker, and at least 1,000 events and 4 MiB. The oldest are dropped first. |
 
 A held event can arrive twice when its connection was lost before the broker confirmed it. An
