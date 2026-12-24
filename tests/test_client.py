@@ -606,6 +606,58 @@ async def test_a_settled_connection_resets_the_backoff(
     assert set(waits.longest) == (set() if code == 1000 else {1})
 
 
+async def test_the_client_waits_before_it_connects_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("random.uniform", lambda _low, _high: 0.1)
+    loop = asyncio.get_running_loop()
+    async with refusing_server(HTTPStatus.FORBIDDEN) as (uri, attempts):
+        started = loop.time()
+        async with PubSubClient(server_uri=uri):
+            while len(attempts) < 3:  # noqa: ASYNC110 - the server sets no events.
+                await asyncio.sleep(0.01)
+        assert loop.time() - started >= 0.2
+
+
+async def test_only_a_connection_that_lasted_resets_the_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits = Waits(monkeypatch)
+    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.SETTLED_SECONDS", 0.05)
+    attempts = 0
+
+    def refuse_all_but_the_third(
+        connection: "ServerConnection", _request: "Request"
+    ) -> "Response | None":
+        nonlocal attempts
+        attempts += 1
+        return None if attempts == 3 else connection.respond(HTTPStatus.FORBIDDEN, "")
+
+    async def last(connection: "ServerConnection") -> None:
+        call_id = json.loads(await connection.recv())["request"]["call_id"]
+        await connection.send(pong(call_id))
+        await asyncio.sleep(0.3)
+
+    async with serve(last, "127.0.0.1", 0, process_request=refuse_all_but_the_third) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        async with PubSubClient(server_uri=f"ws://127.0.0.1:{port}/pubsub"):
+            await waits.until(5)
+    assert waits.longest[:5] == [1, 2, 1, 2, 4]
+
+
+async def test_a_callback_that_fails_on_a_settled_connection_still_waits(
+    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    PubSubEndpoint().register_route(app)
+    waits = Waits(monkeypatch)
+    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.SETTLED_SECONDS", 0)
+
+    async def fail(_client: PubSubClient, _channel: "RpcChannel") -> None:
+        raise KeyError
+
+    async with asyncio.timeout(5), PubSubClient(on_connect=[fail], server_uri=uri):
+        await waits.until(3)
+    assert waits.longest[:3] == [1, 1, 1]
+
+
 async def test_a_connect_callback_that_fails_backs_off(
     app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
