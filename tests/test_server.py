@@ -22,6 +22,7 @@ from fastapi_websocket_pubsub import (
     EventNotifier,
     PubSubEndpoint,
     RpcEventServerMethods,
+    WebSocketRpcEventNotifier,
     parse_topics,
 )
 
@@ -361,6 +362,28 @@ async def test_delivery_limits_reach_the_delivery(app: "FastAPI", uri: str) -> N
             await endpoint.publish("orders", number)
         async with asyncio.timeout(5):
             await socket.wait_closed()
+
+
+async def test_a_response_timeout_of_the_channel_does_not_apply_to_events(
+    app: "FastAPI", uri: str
+) -> None:
+    channels: list[RpcChannel] = []
+
+    async def on_connect(channel: "RpcChannel") -> None:
+        channel.default_response_timeout = 0.05
+        channels.append(channel)
+
+    notifier = WebSocketRpcEventNotifier()
+    endpoint = PubSubEndpoint(notifier=notifier, on_connect=[on_connect])
+    endpoint.register_route(app)
+    # Without a reader this peer acknowledges nothing.
+    async with connect(uri) as socket, asyncio.timeout(5):
+        await Peer(socket).send("subscribe", topics=["orders"])
+        await socket.recv()
+        await endpoint.publish("orders", 1)
+        await socket.recv()
+        await asyncio.sleep(0.2)
+        assert notifier.pending(channels[0]).messages == 1
 
 
 class LimitedMethods(RpcEventServerMethods):

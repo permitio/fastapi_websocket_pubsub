@@ -83,7 +83,9 @@ class RpcEventServerMethods(RpcMethodsBase):
 
         async def callback(subscription: "Subscription", data: object) -> None:
             payload = subscription.model_dump(exclude={"callback"})
-            await self.channel.call("notify", {"subscription": payload, "data": data})
+            arguments = {"subscription": payload, "data": data}
+            # The notifier limits how long a peer may take.
+            await self.channel.call("notify", arguments, timeout=None)
 
         names = parse_topics(topics)
         subscriber_id = await self._resolve_subscriber_id()
