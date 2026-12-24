@@ -321,6 +321,28 @@ async def test_a_publisher_waits_while_100_of_its_background_publications_run(
     assert sorted(finished, key=str) == sorted([*range(250), "other"], key=str)
 
 
+async def test_a_publication_with_a_reply_waits_for_a_slot_too(app: "FastAPI", uri: str) -> None:
+    endpoint = PubSubEndpoint()
+    endpoint.register_route(app)
+    release = asyncio.Event()
+    started: list[object] = []
+
+    async def slow(_subscription: "Subscription", data: object) -> None:
+        started.append(data)
+        await release.wait()
+
+    await endpoint.subscribe("orders", slow)
+    async with open_peer(uri) as peer, asyncio.timeout(10):
+        for number in range(100):
+            assert await peer.call("publish", topics=["orders"], data=number, sync=False) is True
+        last = asyncio.create_task(peer.call("publish", topics=["orders"], data="last"))
+        await asyncio.sleep(0.1)
+        assert started == [*range(100)]
+        release.set()
+        assert await last is True
+        assert started == [*range(100), "last"]
+
+
 async def test_hooks_of_the_notifier_that_end_as_cancelled_raise_an_error(
     app: "FastAPI", uri: str
 ) -> None:
