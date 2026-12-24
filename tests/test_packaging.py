@@ -1,7 +1,8 @@
 import ast
 import re
 import sys
-from importlib.metadata import packages_distributions, requires
+import tomllib
+from importlib.metadata import packages_distributions
 from pathlib import Path
 
 import fastapi_websocket_pubsub
@@ -26,10 +27,12 @@ def imported_modules() -> set[str]:
 
 
 def test_every_imported_distribution_is_a_declared_dependency() -> None:
+    # Not from the metadata: CI also runs the tests without installing the package.
+    pyproject = Path(__file__).parents[1] / "pyproject.toml"
+    project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
     declared = {
         normalized(re.split(r"[^\w.-]", requirement, maxsplit=1)[0])
-        for requirement in requires(PACKAGE) or []
-        if "extra ==" not in requirement
+        for requirement in project["dependencies"]
     }
     # Pydantic pins one version of pydantic-core and documents it as part of its own API.
     declared.add("pydantic-core")
