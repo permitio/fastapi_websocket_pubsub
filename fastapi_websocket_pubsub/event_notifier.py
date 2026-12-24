@@ -258,7 +258,11 @@ class EventNotifier:
         subscriber_id: SubscriberId,
         subscription: Subscription,
     ) -> None:
-        """Deliver an event without letting an application callback block other subscribers."""
+        """Deliver an event and log the error of a callback, so that it stops no other delivery.
+
+        WebSocketRpcEventNotifier uses this for callbacks of this server only. Override deliver
+        to see every delivery.
+        """
         try:
             await self.deliver(subscription, data)
         except (Exception, asyncio.CancelledError) as exc:

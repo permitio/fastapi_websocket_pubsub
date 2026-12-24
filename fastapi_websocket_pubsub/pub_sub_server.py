@@ -44,7 +44,8 @@ class PubSubEndpoint:
         connection_manager: Accepts and tracks the WebSocket connections.
         delivery_limits: What a slow peer may leave unacknowledged. Configure the limits on the
             notifier instead when passing one.
-        rpc_channel_get_remote_id: Request the peer's ID during RPC connection setup.
+        rpc_channel_get_remote_id: Request the peer's ID during RPC connection setup. The methods
+            have an option of the same name.
         ignore_broadcaster_disconnected: Keep local clients connected if the reader stops. When
             False, they are closed with status 1013.
         endpoint: Preconfigured RPC endpoint with default methods or RpcEventServerMethods.

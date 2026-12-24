@@ -95,7 +95,8 @@ class PubSubClient:
         callback: Async handler called with topic and data keyword arguments.
         methods_class: RpcEventClientMethods, a subclass of it, or a factory. It gets this client.
         retry_config: Tenacity options for the attempts to connect, whose last error ends the
-            client. False makes one attempt. By default every failure is retried, with a
+            client. False makes one attempt. Either way the client connects again after the
+            server closes an open connection. By default every failure is retried, with a
             random wait that grows up to 120 seconds.
         keep_alive: RPC ping interval in seconds, or zero to disable.
         on_connect: Hooks called with the client and channel after subscription.
@@ -147,7 +148,7 @@ class PubSubClient:
         return self._ready_event.is_set() and not self._failed
 
     async def wait_until_done(self) -> None:
-        """Wait for the current connection loop to terminate."""
+        """Wait until the client ends, and raise the error that ended it, if any."""
         if self._run_task is not None:
             await self._run_task
 
