@@ -189,7 +189,7 @@ class EventNotifier:
         skipped = len(set(names)) - len(known)
         if skipped:
             get_logger("EventNotifier").debug(
-                f"Subscriber {subscriber_id} does not hold {skipped} of the topics"
+                f"Subscriber {subscriber_id!r} does not hold {skipped} of the topics"
             )
         await self.trigger_events(self._on_unsubscribe_events, subscriber_id, names)
 
@@ -269,7 +269,7 @@ class EventNotifier:
             if is_cancelled(exc):
                 raise
             get_logger("EventNotifier").warning(
-                f"Subscriber {subscriber_id} callback for {topic} failed ({type(exc).__name__})"
+                f"Subscriber {subscriber_id!r} callback for {topic!r} failed ({type(exc).__name__})"
             )
 
     async def notify(

@@ -82,7 +82,22 @@ async def test_callback_that_ends_as_cancelled_stops_nobody_else(
     await notifier.subscribe("local", "orders", receive)
     await notifier.notify("orders", 1)
     assert received == [1]
-    assert "Subscriber broken callback for orders failed (CancelledError)" in caplog.text
+    assert "Subscriber 'broken' callback for 'orders' failed (CancelledError)" in caplog.text
+
+
+async def test_names_are_quoted_in_log_lines(caplog: pytest.LogCaptureFixture) -> None:
+    notifier = EventNotifier()
+
+    async def fail(_subscription: Subscription, _data: object) -> None:
+        raise ValueError
+
+    await notifier.subscribe("peer\nid", ALL_TOPICS, fail)
+    with caplog.at_level(logging.DEBUG):
+        await notifier.notify("orders\nnext")
+        await notifier.unsubscribe("peer\nid", "missing")
+    messages = [record.getMessage() for record in caplog.records]
+    assert len(messages) == 2
+    assert not any("\n" in message for message in messages)
 
 
 async def test_cancelled_publisher_cancels_the_callbacks_it_waits_for() -> None:
@@ -223,7 +238,7 @@ async def test_unsubscribe_skips_unknown_topics_with_one_line(
     await notifier.subscribe("local", ["orders", "books"], receive)
     await notifier.subscribe("other", "news", receive)
     topics = ["missing", "orders", "news", "unknown"]
-    with caplog.at_level(logging.DEBUG, logger="fastapi_ws_rpc"):
+    with caplog.at_level(logging.DEBUG):
         await notifier.unsubscribe("local", topics)
     assert topics == ["missing", "orders", "news", "unknown"]
     [record] = caplog.records

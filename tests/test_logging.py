@@ -40,4 +40,4 @@ async def test_loguru_gets_complete_messages(loguru: list[str]) -> None:
     await notifier.subscribe("local", "{paid}", fail)
     await notifier.notify("{paid}")
     [message] = loguru
-    assert message.startswith("Subscriber local callback for {paid} failed (ValueError)")
+    assert message.startswith("Subscriber 'local' callback for '{paid}' failed (ValueError)")
