@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Annotated
 
-from fastapi_websocket_rpc import RpcChannel
+from fastapi_websocket_rpc import RpcChannel, RpcRefusedError
 from fastapi_websocket_rpc.utils import gen_uid
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
@@ -62,7 +62,11 @@ class EventNotifier:
         return str(gen_uid())
 
     def add_channel_restriction(self, restriction_callback: ChannelRestriction) -> None:
-        """Register a check that can deny a subscription or publication by raising."""
+        """Register a check that can deny a subscription or publication by raising.
+
+        The reason of an RpcRefusedError reaches the peer. Any other exception denies the call
+        with a generic reason.
+        """
         self._channel_restrictions.append(restriction_callback)
 
     async def restrict(self, topics: TopicList | Topic, channel: RpcChannel) -> None:
@@ -73,11 +77,18 @@ class EventNotifier:
             channel: The connection of that peer.
 
         Raises:
-            Exception: Whatever a restriction raises to deny the call.
+            RpcRefusedError: A restriction denied the call.
         """
         names = [topics] if isinstance(topics, str) else list(topics)
-        for restriction in self._channel_restrictions:
-            await restriction(names, channel)
+        try:
+            for restriction in self._channel_restrictions:
+                await restriction(names, channel)
+        except RpcRefusedError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - application permission checks may raise.
+            logger.warning("Channel restriction denied a call (%s)", type(exc).__name__)
+            reason = "the server refused these topics"
+            raise RpcRefusedError(reason) from None
 
     def topics_of(self, subscriber_id: SubscriberId) -> frozenset[Topic]:
         """Get the topics the subscriber holds now, empty for an unknown subscriber."""

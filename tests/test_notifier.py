@@ -6,6 +6,7 @@ import pytest
 from fastapi_websocket_rpc import (
     RpcChannel,
     RpcMethodsBase,
+    RpcRefusedError,
     RpcUtilityMethods,
     WebsocketRPCEndpoint,
 )
@@ -268,9 +269,52 @@ async def test_restrictions_can_be_checked_without_a_call() -> None:
 
     notifier.add_channel_restriction(check)
     await notifier.restrict("orders", channel)
-    with pytest.raises(PermissionError):
+    with pytest.raises(RpcRefusedError):
         await notifier.restrict(["orders", "private"], channel)
     assert checked == [(["orders"], channel), (["orders", "private"], channel)]
+
+
+async def test_restriction_gives_its_own_reason(caplog: pytest.LogCaptureFixture) -> None:
+    notifier = EventNotifier()
+    refusal = RpcRefusedError("the token does not cover these topics", 4001)
+
+    async def check(_topics: list[str], _channel: RpcChannel) -> None:
+        raise refusal
+
+    notifier.add_channel_restriction(check)
+    with pytest.raises(RpcRefusedError) as refused:
+        await notifier.subscribe("peer", "orders", ignore, rpc_channel())
+    assert refused.value is refusal
+    assert caplog.records == []
+    assert notifier.topics_of("peer") == frozenset()
+
+
+async def test_other_restriction_errors_become_a_generic_refusal(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    notifier = EventNotifier()
+    received: list[object] = []
+
+    async def receive(_subscription: Subscription, data: object) -> None:
+        received.append(data)
+
+    async def check(_topics: list[str], _channel: RpcChannel) -> None:
+        msg = "private detail"
+        raise PermissionError(msg)
+
+    notifier.add_channel_restriction(check)
+    await notifier.subscribe("local", "orders", receive)
+    with pytest.raises(RpcRefusedError) as refused:
+        await notifier.notify("orders", 1, channel=rpc_channel())
+    assert refused.value.reason == "the server refused these topics"
+    assert refused.value.code == 1008
+    assert refused.value.__cause__ is None
+    assert refused.value.__suppress_context__
+    assert received == []
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert "PermissionError" in record.getMessage()
+    assert "private detail" not in record.getMessage()
 
 
 async def test_topics_of_a_subscriber() -> None:
