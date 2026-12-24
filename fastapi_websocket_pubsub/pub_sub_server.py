@@ -169,7 +169,11 @@ class PubSubEndpoint:
     async def main_loop(
         self, websocket: WebSocket, client_id: str | None = None, **kwargs: Any
     ) -> None:
-        """Serve one connection and pass its application context to RPC methods."""
+        """Serve one connection and pass its application context to RPC methods.
+
+        Cancelling it sends no close frame. Call `websocket.close(code, reason)` afterwards, or the
+        peer sees a lost connection.
+        """
         if client_id is not None:
             kwargs["client_id"] = client_id
         if self.broadcaster is None:
@@ -196,8 +200,13 @@ class PubSubEndpoint:
             finally:
                 # Only this connection belongs to us. Other clients may share the reader.
                 connection.cancel()
-                with suppress(asyncio.CancelledError):
+                try:
                     await connection
+                except asyncio.CancelledError:
+                    # Raised for the connection, or because this task was cancelled meanwhile.
+                    task = asyncio.current_task()
+                    if task is not None and task.cancelling():
+                        raise
 
     def register_route(self, router: "FastAPI | APIRouter", path: str = "/pubsub") -> None:
         """Register a WebSocket route, including the broadcaster lifecycle when configured."""

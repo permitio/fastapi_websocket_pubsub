@@ -12,6 +12,7 @@ import asyncpg
 import pytest
 import redis.exceptions
 from broadcaster import Broadcast, Event
+from fastapi import WebSocket
 from typing_extensions import override
 from wire_peer import open_peer
 
@@ -1373,6 +1374,41 @@ async def test_connections_end_with_the_reader(
         if not reads:
             peer.socket.transport.abort()
     await until(lambda: bridge.get_reader_task() is None)
+
+
+async def test_a_cancelled_endpoint_ends_as_cancelled_while_its_connection_closes(
+    app: "FastAPI", uri: str
+) -> None:
+    backbone = Backbone()
+    bridge = make_bridge(backbone, max_retries=1, notifier=WebSocketRpcEventNotifier())
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    serving: list[asyncio.Task[None]] = []
+
+    async def on_disconnect(_channel: "RpcChannel") -> None:
+        closing.set()
+        await release.wait()
+
+    endpoint = PubSubEndpoint(
+        broadcaster=bridge, on_disconnect=[on_disconnect], ignore_broadcaster_disconnected=False
+    )
+
+    @app.websocket("/pubsub")
+    async def route(websocket: WebSocket) -> None:
+        serving.append(asyncio.create_task(endpoint.main_loop(websocket)))
+        await asyncio.wait(serving)
+
+    async with asyncio.timeout(5), open_peer(uri) as peer:
+        assert await peer.call("ping") == "pong"
+        backbone.cut()
+        assert await peer.closed() == (1013, "the server lost its broadcaster")
+        await closing.wait()
+        await asyncio.sleep(0.02)
+        serving[0].cancel()
+        await asyncio.sleep(0.02)
+        release.set()
+        await asyncio.wait(serving)
+    assert serving[0].cancelled()
 
 
 async def test_a_publish_only_endpoint_does_not_depend_on_the_reader_of_another(
