@@ -1066,6 +1066,13 @@ async def test_give_up_hooks_wait_for_a_slow_disconnect_hook(backbone: Backbone)
     assert frozen == [True, False]
 
 
+async def test_reader_started_directly_is_returned_after_it_gave_up(backbone: Backbone) -> None:
+    backbone.cut()
+    reader = await make_bridge(backbone, max_retries=1).start_reader_task()
+    async with asyncio.timeout(1):
+        await reader
+
+
 async def test_give_up_hook_outlives_the_last_client(backbone: Backbone) -> None:
     bridge = make_bridge(backbone, max_retries=1)
     hooks = Hooks(bridge)

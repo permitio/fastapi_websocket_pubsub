@@ -414,12 +414,12 @@ class EventBroadcaster:
         # A URL that a custom type can never use fails here instead of being retried.
         self._broadcast_type(self._broadcast_url)
         attempted = asyncio.Event()
-        self._subscription_task = self._spawn(self._run_reader(attempted))
+        reader = self._subscription_task = self._spawn(self._run_reader(attempted))
         # Connecting, subscribing and closing after a failure may take that long each.
         with suppress(TimeoutError):
             async with asyncio.timeout(self._operation_timeout):
                 await attempted.wait()
-        return self._subscription_task
+        return reader
 
     def _stop_idle_reader(self) -> asyncio.Task[None] | None:
         """Cancel the reader if nobody needs it, and return it. It then closes its connection."""
