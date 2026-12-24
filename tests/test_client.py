@@ -159,11 +159,13 @@ async def silent_server(stage: str) -> "AsyncGenerator[tuple[str, asyncio.Event]
     """Stop answering at one stage of a connection, which sets the event."""
     reached = asyncio.Event()
     finished = asyncio.Event()
+    hung_up = asyncio.Event()
 
     async def never_shake_hands(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         reached.set()
         await reader.read()
         writer.close()
+        hung_up.set()
 
     async def never_answer(connection: "ServerConnection") -> None:
         request = json.loads(await connection.recv())["request"]
@@ -191,6 +193,8 @@ async def silent_server(stage: str) -> "AsyncGenerator[tuple[str, asyncio.Event]
             yield f"ws://127.0.0.1:{port}/pubsub", reached
         finally:
             finished.set()
+            if stage == "handshake":
+                await hung_up.wait()  # On Python 3.11 the server does not wait for its connections.
 
 
 async def end(client: PubSubClient, running: "asyncio.Task[None]", *, cancel: bool) -> None:
