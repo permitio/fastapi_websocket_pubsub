@@ -104,7 +104,10 @@ class CustomServer(PubSubEndpoint):
         self.peer_notifier = Notifier(DeliveryLimits(max_pending=100))
         self.peer_notifier.add_channel_restriction(self.check_topics)
         self.bridge = make_bridge(self.peer_notifier)
-        self.bridge.on_reconnect(self.connections.close_all)
+        self.bridge.on_disconnect(self.freeze)
+        self.bridge.on_reconnect(self.resync)
+        self.bridge.on_give_up(self.unfreeze)
+        self.resync_due = False
         self.frozen = 0
         self.closed: asyncio.Queue[tuple[int | None, str | None]] = asyncio.Queue()
         super().__init__(
@@ -115,6 +118,19 @@ class CustomServer(PubSubEndpoint):
             connection_manager=self.connections,
             ignore_broadcaster_disconnected=False,
         )
+
+    async def freeze(self) -> None:
+        """Hold publications until the clients were told to fetch what they missed."""
+        self.resync_due = True
+
+    async def unfreeze(self) -> None:
+        """Publish again."""
+        self.resync_due = False
+
+    async def resync(self) -> None:
+        """Make every client connect again, then publish again."""
+        await self.connections.close_all()
+        await self.unfreeze()
 
     async def note_closed(self, channel: "RpcChannel") -> None:
         """Record why a client's connection ended."""
@@ -129,7 +145,8 @@ class CustomServer(PubSubEndpoint):
 
     @override
     async def publish(self, topics: TopicList | Topic, data: object = None) -> None:
-        if self.bridge.in_gap:
+        # The gap ends before the clients were told, and starts before the hook ran.
+        if self.resync_due or self.bridge.in_gap:
             self.frozen += 1
             return
         await super().publish(topics, data)

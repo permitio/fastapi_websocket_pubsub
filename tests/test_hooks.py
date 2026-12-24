@@ -34,7 +34,9 @@ class Backbone:
         for reader in self.readers:
             reader.put_nowait(None)
 
-    def bridge(self, notifier: Notifier, *, max_retries: int = 0) -> EventBroadcaster:
+    def bridge(
+        self, notifier: Notifier, *, max_retries: int = 0, settle_seconds: float = 0
+    ) -> EventBroadcaster:
         transport = cast("type[Broadcast]", cast("object", partial(BackboneConnection, self)))
         return EventBroadcaster(
             "memory://",
@@ -43,7 +45,7 @@ class Backbone:
             max_retries=max_retries,
             backoff_min=0.01,
             backoff_max=0.02,
-            settle_seconds=0,
+            settle_seconds=settle_seconds,
         )
 
 
@@ -154,6 +156,36 @@ async def test_publications_freeze_in_a_gap_and_clients_resync_after_it(
         await second.notify("acme:orders", "after")
         assert await near.event() == ("acme:orders", "after")
     assert first.peer_notifier.delivered == 2
+
+
+async def test_publications_stay_frozen_until_the_clients_were_told_to_resync(
+    app: "FastAPI", uri: str
+) -> None:
+    backbone = Backbone()
+    server = CustomServer(partial(backbone.bridge, settle_seconds=0.3))
+    serve(app, server)
+    lost = asyncio.Event()
+
+    async def on_lost() -> None:
+        lost.set()
+
+    server.bridge.on_disconnect(on_lost)
+    async with open_peer(f"{uri}/acme/reader") as peer:
+        assert await peer.call("subscribe", topics=["acme:orders"]) is True
+        backbone.cut()
+        async with asyncio.timeout(5):
+            await lost.wait()
+            backbone.up = True
+            while server.bridge.in_gap:  # noqa: ASYNC110 - the bridge has no event for this.
+                await asyncio.sleep(0.01)
+        await server.publish("acme:orders", "too early")
+        assert (await peer.closed())[0] == 1012
+        assert peer.events.empty()
+    assert server.frozen == 1
+    async with open_peer(f"{uri}/acme/reader") as peer:
+        assert await peer.call("subscribe", topics=["acme:orders"]) is True
+        await server.publish("acme:orders", "after")
+        assert await peer.event() == ("acme:orders", "after")
 
 
 async def test_clients_try_again_later_when_the_bridge_gave_up(app: "FastAPI", uri: str) -> None:
