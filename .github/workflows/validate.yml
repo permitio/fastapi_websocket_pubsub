@@ -31,8 +31,8 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
-          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
-          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
+          # uv 0.13.17 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
           python-version: '3.14.10'
           enable-cache: false
       # A published release cannot be replaced, so master must be ready before one is made.
@@ -115,8 +115,8 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
-          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
-          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
+          # uv 0.13.17 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
           python-version: ${{ matrix.python }}
           activate-environment: true
           enable-cache: false
@@ -164,8 +164,8 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
-          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
-          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
+          # uv 0.13.17 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
           python-version: '3.14.10'
           enable-cache: false
       - run: uv sync --locked --all-extras
@@ -194,8 +194,8 @@ jobs:
         with:
           version-file: uv.lock
           require-checksums: true
-          # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
-          checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
+          # uv 0.13.17 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
           python-version: '3.14.10'
           enable-cache: false
       - name: Build from clean source and check contents

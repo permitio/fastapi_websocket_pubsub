@@ -43,7 +43,7 @@ async def test_client_state() -> None:
         PubSubClient(["orders"])
     client = PubSubClient()
     with pytest.raises(PubSubClientInvalidStateException, match="Start"):
-        client.wait_until_ready(create_event=False)
+        _ = client.wait_until_ready(create_event=False)
     with pytest.raises(PubSubClientInvalidStateException, match="not connected"):
         await client.publish(["orders"])
     await client.unsubscribe("missing")
