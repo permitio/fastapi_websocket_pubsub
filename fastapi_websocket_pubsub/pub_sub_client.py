@@ -198,7 +198,8 @@ class PubSubClient:
             return
         task = self._run_task
         if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+            # Cancelling this call must not cancel the client, which may be what cancels it.
+            await asyncio.shield(asyncio.gather(task, return_exceptions=True))
             if self._run_task is task:
                 self._run_task = None
 

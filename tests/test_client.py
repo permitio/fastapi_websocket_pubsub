@@ -15,7 +15,7 @@ from websockets.exceptions import InvalidStatus, WebSocketException
 
 from fastapi_websocket_pubsub import ALL_TOPICS, PubSubClient, PubSubEndpoint
 from fastapi_websocket_pubsub.exceptions import PubSubClientInvalidStateException
-from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
+from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods, RpcEventServerMethods
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -287,6 +287,45 @@ async def test_disconnect_inside_a_callback(
         await client.wait_until_done()
         await client.disconnect()
     assert returned == [hook]
+
+
+async def test_disconnect_inside_an_overridden_notify(app: "FastAPI", uri: str) -> None:
+    class Methods(RpcEventClientMethods):
+        @override
+        async def notify(self, subscription: dict[str, str], data: object = None) -> None:
+            await self.client.disconnect()
+
+    PubSubEndpoint().register_route(app)
+    client = PubSubClient(["books"], ignore, methods_class=Methods, server_uri=uri)
+    async with client:
+        await client.wait_until_ready()
+        await client.publish(["books"], 1, sync=False, notifier_id="other")
+        done, _ = await asyncio.wait({asyncio.create_task(client.wait_until_done())}, timeout=SOON)
+        assert [task.exception() for task in done] == [None]
+
+
+async def test_a_disconnect_that_is_given_up_goes_on(app: "FastAPI", uri: str) -> None:
+    PubSubEndpoint().register_route(app)
+    leaving = asyncio.Event()
+    leave = asyncio.Event()
+
+    async def on_disconnect(_channel: "RpcChannel") -> None:
+        leaving.set()
+        await leave.wait()
+
+    client = PubSubClient(on_disconnect=[on_disconnect])
+    client.start_client(uri)
+    await client.wait_until_ready()
+    disconnecting = asyncio.create_task(client.disconnect())
+    await leaving.wait()
+    disconnecting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await disconnecting
+    done = asyncio.create_task(client.wait_until_done())
+    await asyncio.sleep(0.05)
+    assert not done.done()
+    leave.set()
+    await done
 
 
 async def test_a_task_started_by_a_callback_waits_for_the_disconnect(
