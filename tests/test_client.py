@@ -794,3 +794,36 @@ def test_a_client_runs_in_one_event_loop_after_another(*, direct: bool) -> None:
 
     asyncio.run(fail_to_connect())
     asyncio.run(fail_to_connect())
+
+
+@pytest.mark.parametrize("own_loop", [True, False])
+def test_start_outside_a_loop_runs_the_client_to_its_end(*, own_loop: bool) -> None:
+    client = PubSubClient(retry_config=False)
+    loop = asyncio.new_event_loop() if own_loop else None
+    # Nothing listens on this port.
+    with pytest.raises(OSError, match="Connect"):
+        client.start_client("ws://127.0.0.1:1/pubsub", loop)
+    if loop is not None:
+        loop.close()
+
+
+async def test_start_client_async_connects_once(
+    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("random.uniform", lambda _low, _high: 0)
+    channels: asyncio.Queue[RpcChannel] = asyncio.Queue()
+    disconnected = asyncio.Event()
+
+    async def on_disconnect(_channel: "RpcChannel") -> None:
+        disconnected.set()
+
+    PubSubEndpoint(on_connect=[channels.put]).register_route(app)
+    client = PubSubClient(on_disconnect=[on_disconnect])
+    client.start_client_async(uri)
+    assert await client.wait_until_ready()
+    await (await channels.get()).close()
+    await disconnected.wait()
+    await asyncio.sleep(0.1)
+    assert channels.empty()
+    assert not client.is_ready()
+    await client.disconnect()
