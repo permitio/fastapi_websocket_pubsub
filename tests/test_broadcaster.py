@@ -1159,3 +1159,35 @@ async def test_publish_only_context_and_url_constructor() -> None:
     await endpoint.publish("orders")
     assert endpoint.broadcaster is not None
     assert endpoint.broadcaster.get_reader_task() is None
+
+
+async def test_a_new_listener_does_not_wait_for_the_last_reader_to_close(
+    backbone: Backbone,
+) -> None:
+    hang_up = asyncio.Event()
+
+    class SlowToClose(FakeConnection):
+        @override
+        async def disconnect(self) -> None:
+            await hang_up.wait()
+            await super().disconnect()
+
+    bridge = make_bridge(backbone, SlowToClose)
+    received = await collect(bridge)
+    await bridge.connect()
+    first = bridge.get_reader_task()
+    assert first is not None
+    closing = asyncio.create_task(bridge.close())
+    await until(lambda: bridge.get_reader_task() is None)
+    async with asyncio.timeout(1):
+        await bridge.connect()
+    assert not first.done()
+    backbone.send_note("paid", 1)
+    hang_up.set()
+    await closing
+    assert first.cancelled()
+    await until(lambda: received == [1])
+    assert bridge.is_connected
+    assert bridge.listening_broadcast_channel is not None
+    await bridge.close()
+    assert backbone.open_connections == 0

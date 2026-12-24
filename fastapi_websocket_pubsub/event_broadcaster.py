@@ -278,8 +278,9 @@ class EventBroadcaster:
         # Tasks start in the order they are created. The notifier hands an event over to the
         # clients before it awaits anything, so clients get events in this order.
         delivery = self._spawn(self._deliver(notification))
-        self._deliveries.add(delivery)
-        delivery.add_done_callback(self._deliveries.discard)
+        deliveries = self._deliveries
+        deliveries.add(delivery)
+        delivery.add_done_callback(deliveries.discard)
 
     async def _deliver(self, note: BroadcastNotification) -> None:
         try:
@@ -334,16 +335,18 @@ class EventBroadcaster:
                 await self.start_reader_task()
             except BaseException:
                 self._listen_count -= 1
-                await self._stop_idle_reader()
+                self._stop_idle_reader()
                 raise
 
     async def _release_reader(self) -> None:
         if not self._listen_count:
             return
-        # Before the wait for the lock, so that a caller cancelled there is counted out too.
         self._listen_count -= 1
-        async with self._listen_lock:
-            await self._stop_idle_reader()
+        # Closing the connection to a silent backbone takes time. A new listener does not wait for
+        # it, so this takes no lock.
+        reader = self._stop_idle_reader()
+        if reader is not None:
+            await asyncio.wait({reader})
 
     async def _acquire_sharing(self) -> None:
         async with self._share_lock:
@@ -399,21 +402,22 @@ class EventBroadcaster:
         # A URL or an installation that can never work fails here instead of being retried.
         self._broadcast_type(self._broadcast_url)
         attempted = asyncio.Event()
-        self._subscription_task = asyncio.create_task(self._run_reader(attempted))
+        self._subscription_task = self._spawn(self._run_reader(attempted))
         # Connecting, subscribing and closing after a failure may take that long each.
         with suppress(TimeoutError):
             async with asyncio.timeout(self._operation_timeout):
                 await attempted.wait()
         return self._subscription_task
 
-    async def _stop_idle_reader(self) -> None:
+    def _stop_idle_reader(self) -> asyncio.Task[None] | None:
+        """Cancel the reader if nobody needs it, and return it. It then closes its connection."""
         # The hooks may disconnect the last client. The reader stays until they are over.
         if self._listen_count or self._recovery is not None or self._giving_up:
-            return
+            return None
         task = self._forget_reader()
         if task is not None:
             task.cancel()
-            await asyncio.wait({task})
+        return task
 
     def _forget_reader(self) -> asyncio.Task[None] | None:
         self._connected = self._gap_open = self._resync_due = False
@@ -436,6 +440,9 @@ class EventBroadcaster:
     async def _run_reader(self, attempted: asyncio.Event) -> None:
         """Read until cancelled, or until `max_retries` attempts in a row failed."""
         failures = 0
+        # A reader that was stopped may still be closing, and ends only its own deliveries.
+        deliveries: set[asyncio.Task[None]] = set()
+        self._deliveries = deliveries
         try:
             while True:
                 failures = 0 if await self._read_session(attempted) else failures + 1
@@ -448,10 +455,10 @@ class EventBroadcaster:
                     return
                 await asyncio.sleep(self._backoff(failures))
         except asyncio.CancelledError:
-            if self._deliveries:
-                for delivery in self._deliveries:
+            if deliveries:
+                for delivery in deliveries:
                     delivery.cancel()
-                await asyncio.wait(self._deliveries)
+                await asyncio.wait(deliveries)
             raise
         finally:
             attempted.set()
@@ -492,7 +499,8 @@ class EventBroadcaster:
                 finally:
                     # Unsubscribing over a connection that went silent must not block either.
                     limit.reschedule(loop.time() + self._operation_timeout)
-                    self.listening_broadcast_channel = None
+                    if self.listening_broadcast_channel is channel:
+                        self.listening_broadcast_channel = None
                 self._note_lost(cause)
                 # Taken before the connection is closed, which may take as long as a session.
                 lasted = loop.time() - subscribed_at
@@ -533,8 +541,7 @@ class EventBroadcaster:
             await self._replay_and_resync()
         finally:
             self._recovery = None
-            async with self._listen_lock:
-                await self._stop_idle_reader()
+            self._stop_idle_reader()
 
     async def _replay_and_resync(self) -> None:
         while self._connected:
