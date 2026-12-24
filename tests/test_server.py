@@ -151,6 +151,28 @@ async def test_a_restriction_closes_the_connection_with_its_reason(  # noqa: PLR
     assert "secret-user" not in caplog.text
 
 
+@pytest.mark.parametrize("sync", [True, False])
+async def test_a_restriction_takes_topics_out_of_a_publication(
+    app: "FastAPI", uri: str, *, sync: bool
+) -> None:
+    endpoint = PubSubEndpoint()
+    endpoint.register_route(app)
+    published: asyncio.Queue[str] = asyncio.Queue()
+
+    async def observe(subscription: "Subscription", _data: object) -> None:
+        published.put_nowait(subscription.topic)
+
+    async def drop_private(topics: list[str], _channel: object) -> None:
+        topics.remove("private")
+
+    await endpoint.subscribe(["private", "orders"], observe)
+    endpoint.notifier.add_channel_restriction(drop_private)
+    async with open_peer(uri) as peer, asyncio.timeout(5):
+        assert await peer.call("publish", topics=["private", "orders"], sync=sync) is True
+        assert await published.get() == "orders"
+    assert published.empty()
+
+
 async def test_a_refusal_leaves_other_peers_connected(app: "FastAPI", uri: str) -> None:
     endpoint = PubSubEndpoint()
     endpoint.register_route(app)
