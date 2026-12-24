@@ -516,8 +516,10 @@ class EventBroadcaster:
                 finally:
                     # Unsubscribing over a connection that went silent must not block either.
                     limit.reschedule(loop.time() + self._operation_timeout)
+                    # A reader that was stopped may end after the next one subscribed.
                     if self.listening_broadcast_channel is channel:
                         self.listening_broadcast_channel = None
+                        self._connected = False
                 self._note_lost(cause)
                 # Taken before the connection is closed, which may take as long as a session.
                 lasted = loop.time() - subscribed_at
@@ -548,7 +550,6 @@ class EventBroadcaster:
 
     def _note_lost(self, cause: str) -> None:
         get_logger("EventBroadcaster").warning(f"Broadcast connection lost {cause}. Reconnecting")
-        self._connected = False
         self._lost_at = asyncio.get_running_loop().time()
         self._gap_count += 1
         if not self._resync_due:

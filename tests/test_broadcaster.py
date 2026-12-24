@@ -792,6 +792,20 @@ async def test_state_follows_the_subscription(backbone: Backbone) -> None:
     assert state() == (False, False, 2, True)
 
 
+async def test_bridge_is_not_connected_after_its_reader_was_cancelled(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+    async with bridge:
+        reader = bridge.get_reader_task()
+        assert reader is not None
+        reader.cancel()
+        await asyncio.wait({reader})
+        backbone.cut()
+        async with bridge:
+            assert not bridge.is_connected
+            backbone.restore()
+            await until(lambda: bridge.is_connected)
+
+
 async def test_stopped_reader_is_not_in_a_gap(backbone: Backbone) -> None:
     bridge = make_bridge(backbone)
     async with bridge:
