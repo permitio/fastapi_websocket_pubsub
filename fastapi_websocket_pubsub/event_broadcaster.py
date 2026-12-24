@@ -9,7 +9,7 @@ from fastapi_websocket_rpc.utils import gen_uid
 from pydantic import BaseModel, ValidationError
 
 from fastapi_websocket_pubsub.broadcast_outbox import BroadcastOutbox
-from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList
+from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList, is_cancelled
 from fastapi_websocket_pubsub.logger import get_logger
 
 if TYPE_CHECKING:
@@ -239,7 +239,9 @@ class EventBroadcaster:
         for hook in list(hooks.values()):
             try:
                 await hook()
-            except Exception as exc:  # noqa: BLE001 - one failing hook must not stop the others.
+            except (Exception, asyncio.CancelledError) as exc:
+                if is_cancelled(exc):
+                    raise
                 get_logger("EventBroadcaster").warning(
                     f"Broadcaster hook failed ({type(exc).__name__})"
                 )
@@ -521,7 +523,9 @@ class EventBroadcaster:
             return
         try:
             await self.receive_broadcast(note)
-        except Exception as exc:  # noqa: BLE001 - the reader outlives a failing override.
+        except (Exception, asyncio.CancelledError) as exc:
+            if is_cancelled(exc):
+                raise
             get_logger("EventBroadcaster").warning(
                 f"Receiving a broadcast failed ({type(exc).__name__})"
             )

@@ -380,6 +380,34 @@ async def test_gaps_during_a_slow_hook_run_one_more_recovery(backbone: Backbone)
         assert hooks.calls == ["lost", "back", "lost", "done", "back", "done"]
 
 
+async def await_a_cancelled_task() -> None:
+    task = asyncio.create_task(asyncio.Event().wait())
+    task.cancel()
+    await task
+
+
+async def test_hook_that_ends_as_cancelled_stops_no_recovery(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture
+) -> None:
+    bridge = make_bridge(backbone)
+    release = asyncio.Event()
+
+    async def cancelled() -> None:
+        await release.wait()
+        await await_a_cancelled_task()
+
+    bridge.on_reconnect(cancelled)
+    hooks = Hooks(bridge)
+    async with bridge:
+        await reconnect(backbone)
+        await until(lambda: hooks.calls == ["lost"])
+        # The recovery that runs has to cover this gap too.
+        await reconnect(backbone)
+        release.set()
+        await until(lambda: hooks.calls.count("done") == 2)
+    assert "Broadcaster hook failed (CancelledError)" in caplog.text
+
+
 async def test_connection_lost_while_settling_is_the_same_outage(backbone: Backbone) -> None:
     bridge = make_bridge(backbone, settle_seconds=0.1)
     hooks = Hooks(bridge)
@@ -686,6 +714,8 @@ async def test_subclass_can_observe_and_filter_broadcasts(
 
         @override
         async def receive_broadcast(self, notification: BroadcastNotification) -> None:
+            if notification.data == "cancelled":
+                await await_a_cancelled_task()
             if notification.data == "broken":
                 msg = "private override detail"
                 raise RuntimeError(msg)
@@ -697,6 +727,7 @@ async def test_subclass_can_observe_and_filter_broadcasts(
     async with bridge:
         await publish(bridge, "local", "shared")
         assert backbone.sent_data() == ["shared"]
+        backbone.send_note("paid", "cancelled")
         backbone.send_note("paid", "broken")
         backbone.send_note("paid", 1)
         await until(lambda: ("seen", 1) in received)
@@ -826,6 +857,7 @@ async def test_reader_gives_up_after_max_retries(backbone: Backbone, *, flapping
         pytest.fail("The hook was removed")
 
     remove = bridge.on_give_up(removed)
+    bridge.on_give_up(await_a_cancelled_task)
     bridge.on_give_up(failing)
     bridge.on_give_up(hook)
     remove()
