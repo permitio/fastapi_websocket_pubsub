@@ -84,7 +84,7 @@ def running_server(python: str, *arguments: str) -> "Generator[str]":
             assert process.stdout is not None
             yield f"ws://127.0.0.1:{int(process.stdout.readline())}/pubsub"
         finally:
-            # A released server can hang when it is asked to stop.
+            # Stop it at once, also while clients are connected.
             process.kill()
 
 
