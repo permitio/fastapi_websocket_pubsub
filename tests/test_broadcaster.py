@@ -1247,10 +1247,7 @@ async def test_slow_or_failing_subscriber_does_not_stop_the_reader(backbone: Bac
 
     async def receive(_subscription: "Subscription", data: object) -> None:
         if data == "slow":
-            try:
-                await release.wait()
-            finally:
-                received.append("stopped")
+            await release.wait()
         if data == "bad":
             msg = "private callback detail"
             raise RuntimeError(msg)
@@ -1264,8 +1261,9 @@ async def test_slow_or_failing_subscriber_does_not_stop_the_reader(backbone: Bac
         attempts = backbone.attempts
         backbone.drop_readers()
         await until(lambda: backbone.attempts > attempts)
-    # Stopping the reader, here once the recovery is over, stops the delivery still running.
-    await until(lambda: received == ["good", "stopped"])
+        assert received == ["good"]
+        release.set()
+    await until(lambda: received == ["good", "slow"])
 
 
 async def test_clients_stay_connected_during_an_outage(
@@ -1338,6 +1336,112 @@ async def test_a_new_listener_does_not_wait_for_the_last_reader_to_close(
     assert bridge.listening_broadcast_channel is not None
     await bridge.close()
     assert backbone.open_connections == 0
+
+
+class HeldBack(EventBroadcaster):
+    """Await something before each delivery, as an override may."""
+
+    released: asyncio.Event
+
+    @override
+    async def receive_broadcast(self, notification: BroadcastNotification) -> None:
+        await self.released.wait()
+        await super().receive_broadcast(notification)
+
+
+@pytest.mark.parametrize("bridge_class", [EventBroadcaster, HeldBack])
+async def test_an_event_in_progress_is_finished_after_the_last_listener_left(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture, bridge_class: type[EventBroadcaster]
+) -> None:
+    bridge = make_bridge(backbone, bridge_class=bridge_class)
+    release = asyncio.Event()
+    if isinstance(bridge, HeldBack):
+        bridge.released = release
+    finished: list[object] = []
+
+    async def receive(_subscription: "Subscription", data: object) -> None:
+        await release.wait()
+        finished.append(data)
+
+    await bridge.notifier.subscribe("local", "paid", receive)
+    await bridge.connect()
+    backbone.send_note("paid", 1)
+    await asyncio.sleep(0.01)
+    leaving = asyncio.create_task(bridge.close())
+    await until(lambda: not backbone.open_connections)
+    backbone.send_note("paid", "sent while nobody listens")
+    await asyncio.sleep(0.01)
+    assert not leaving.done()
+    release.set()
+    await leaving
+    assert finished == [1]
+    assert "WARNING" not in caplog.text
+
+
+async def test_a_listener_that_arrives_while_callbacks_finish_gets_each_event_once(
+    backbone: Backbone,
+) -> None:
+    bridge = make_bridge(backbone)
+    release = asyncio.Event()
+    started: list[object] = []
+    finished: list[object] = []
+
+    async def receive(_subscription: "Subscription", data: object) -> None:
+        started.append(data)
+        if data == "slow":
+            await release.wait()
+        finished.append(data)
+
+    await bridge.notifier.subscribe("local", "paid", receive)
+    await bridge.connect()
+    backbone.send_note("paid", "slow")
+    await until(lambda: started)
+    leaving = asyncio.create_task(bridge.close())
+    await until(lambda: bridge.get_reader_task() is None)
+    async with asyncio.timeout(1):
+        await bridge.connect()
+    numbers = list(range(100))
+    for number in numbers:
+        backbone.send_note("paid", number)
+    await until(lambda: len(finished) >= len(numbers))
+    assert not leaving.done()
+    release.set()
+    await leaving
+    assert bridge.is_connected
+    await bridge.close()
+    assert started == ["slow", *numbers]
+    assert finished == [*numbers, "slow"]
+
+
+async def test_callbacks_that_do_not_finish_are_cancelled_with_one_warning(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture
+) -> None:
+    bridge = make_bridge(backbone, operation_timeout=0.1)
+    release = asyncio.Event()
+    started: list[object] = []
+    cancelled: list[object] = []
+
+    async def receive(_subscription: "Subscription", data: object) -> None:
+        started.append(data)
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.append(data)
+            if data == "stubborn":
+                await release.wait()
+            raise
+
+    await bridge.notifier.subscribe("local", "paid", receive)
+    async with asyncio.timeout(5):
+        async with bridge:
+            for data in (1, 2, "stubborn"):
+                backbone.send_note("paid", data)
+            await until(lambda: len(started) == 3)
+        assert sorted(cancelled, key=str) == [1, 2, "stubborn"]
+    release.set()
+    [warning] = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert "3" in warning
+    assert "0.1 seconds" in warning
 
 
 @pytest.mark.parametrize("reads", [True, False])

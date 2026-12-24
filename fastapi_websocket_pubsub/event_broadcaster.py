@@ -82,7 +82,8 @@ class EventBroadcaster:
         backoff_min: Longest wait after the first failed attempt, in seconds. It doubles with each
             further failure, and half of each wait is random.
         backoff_max: Upper bound of that wait, in seconds.
-        operation_timeout: Seconds one connect, subscribe, publish or disconnect may take.
+        operation_timeout: Seconds one connect, subscribe, publish or disconnect may take, and
+            callbacks that still handle events when the last listener leaves.
         settle_seconds: Seconds a recovery waits after a reconnect before it sends the held
             broadcasts, so that other servers are subscribed again too.
         buffer_size: Broadcasts to hold during an outage, or for longer than `operation_timeout`
@@ -157,7 +158,7 @@ class EventBroadcaster:
         )
         # The event loop keeps only weak references to tasks.
         self._tasks: set[asyncio.Task[None]] = set()
-        # Deliveries of the current reader, which ends them when it is stopped.
+        # Events that the current reader took from the backbone and that are still handled.
         self._deliveries: set[asyncio.Task[None]] = set()
 
     @property
@@ -299,10 +300,14 @@ class EventBroadcaster:
         """
         # Tasks start in the order they are created. The notifier hands an event over to the
         # clients before it awaits anything, so clients get events in this order.
-        delivery = self._spawn(self._deliver(notification))
+        self._spawn_delivery(self._deliver(notification))
+
+    def _spawn_delivery(self, coroutine: "Coroutine[object, object, None]") -> asyncio.Task[None]:
+        delivery = self._spawn(coroutine)
         deliveries = self._deliveries
         deliveries.add(delivery)
         delivery.add_done_callback(deliveries.discard)
+        return delivery
 
     async def _deliver(self, note: BroadcastNotification) -> None:
         try:
@@ -342,7 +347,12 @@ class EventBroadcaster:
                 raise
 
     async def close(self, *, listen: bool = True, share: bool = True) -> None:
-        """Release a matching acquisition, stopping resources when the last caller leaves."""
+        """Release a matching acquisition, stopping resources when the last caller leaves.
+
+        The last listener stops the reader. It then waits for the callbacks of this server that
+        still handle events of other servers, and cancels them after `operation_timeout`. Do not
+        call it from such a callback, which would wait for itself.
+        """
         try:
             if share:
                 await self._release_sharing()
@@ -462,7 +472,7 @@ class EventBroadcaster:
     async def _run_reader(self, attempted: asyncio.Event) -> None:
         """Read until cancelled, or until `max_retries` attempts in a row failed."""
         failures = 0
-        # A reader that was stopped may still be closing, and ends only its own deliveries.
+        # A reader that was stopped may still be ending, and waits only for its own deliveries.
         deliveries: set[asyncio.Task[None]] = set()
         self._deliveries = deliveries
         try:
@@ -482,13 +492,29 @@ class EventBroadcaster:
                 )
                 await asyncio.sleep(wait)
         except asyncio.CancelledError:
-            if deliveries:
-                for delivery in deliveries:
-                    delivery.cancel()
-                await asyncio.wait(deliveries)
+            await self._finish_deliveries(deliveries)
             raise
         finally:
             attempted.set()
+
+    async def _finish_deliveries(self, deliveries: set[asyncio.Task[None]]) -> None:
+        """Let callbacks end in time, then cancel those that still run."""
+        try:
+            async with asyncio.timeout(self._operation_timeout):
+                # An event in `receive_broadcast` adds its delivery meanwhile.
+                while deliveries:
+                    await asyncio.wait(deliveries)
+        except TimeoutError:
+            get_logger("EventBroadcaster").warning(
+                f"Cancelling callbacks of {len(deliveries)} events that still ran "
+                f"{self._operation_timeout:g} seconds after the last listener left"
+            )
+        finally:
+            for delivery in deliveries:
+                delivery.cancel()
+        if deliveries:
+            # A callback may ignore that it was cancelled.
+            await asyncio.wait(deliveries, timeout=self._operation_timeout)
 
     async def _give_up(self) -> None:
         self._giving_up = True
@@ -519,7 +545,8 @@ class EventBroadcaster:
                 try:
                     async for event in subscriber:
                         received = True
-                        await self._receive(event.message)
+                        # A task of its own, so that stopping the reader does not cut it off.
+                        await asyncio.wait({self._spawn_delivery(self._receive(event.message))})
                 except Exception as exc:  # noqa: BLE001 - any backend error ends the session.
                     cause = describe_outage(exc)
                 finally:
