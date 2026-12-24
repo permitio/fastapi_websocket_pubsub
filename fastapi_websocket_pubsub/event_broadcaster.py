@@ -10,7 +10,7 @@ from pydantic import BaseModel, ValidationError
 
 from fastapi_websocket_pubsub.broadcast_outbox import BroadcastOutbox
 from fastapi_websocket_pubsub.callbacks import run_callback
-from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList
+from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, MAX_NAME_LOGGED, TopicList
 from fastapi_websocket_pubsub.logger import describe_error, describe_outage, get_logger
 
 if TYPE_CHECKING:
@@ -268,8 +268,8 @@ class EventBroadcaster:
             await run_callback(self.send_broadcast, note)
         except Exception as exc:  # noqa: BLE001 - an override or a serializer may raise.
             get_logger("EventBroadcaster").error(
-                f"An event on {subscription.topic!r} was not sent to other servers "
-                f"{describe_error(exc, self.send_broadcast)}"
+                f"An event on {subscription.topic[:MAX_NAME_LOGGED]!r} was not sent to other "
+                f"servers {describe_error(exc, self.send_broadcast)}"
             )
 
     async def send_broadcast(self, notification: BroadcastNotification) -> None:
@@ -303,7 +303,7 @@ class EventBroadcaster:
             await run_callback(self.notifier.notify, note.topics, note.data, notifier_id=self._id)
         except Exception as exc:  # noqa: BLE001 - a notifier subclass may raise anything.
             get_logger("EventBroadcaster").error(
-                f"Delivering a broadcast on {note.topics} failed "
+                f"Delivering a broadcast on {str(note.topics)[:MAX_NAME_LOGGED]} failed "
                 f"{describe_error(exc, self.notifier.notify)}"
             )
 
@@ -599,7 +599,7 @@ class EventBroadcaster:
             await run_callback(self.receive_broadcast, note)
         except Exception as exc:  # noqa: BLE001 - the reader outlives a failing override.
             get_logger("EventBroadcaster").error(
-                f"Receiving a broadcast on {note.topics} failed "
+                f"Receiving a broadcast on {str(note.topics)[:MAX_NAME_LOGGED]} failed "
                 f"{describe_error(exc, self.receive_broadcast)}"
             )
 

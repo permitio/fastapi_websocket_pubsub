@@ -11,7 +11,12 @@ from pydantic_core import from_json
 from typing_extensions import override
 
 from fastapi_websocket_pubsub.callbacks import run_callback
-from fastapi_websocket_pubsub.event_notifier import EventNotifier, SubscriberId, Subscription
+from fastapi_websocket_pubsub.event_notifier import (
+    MAX_NAME_LOGGED,
+    EventNotifier,
+    SubscriberId,
+    Subscription,
+)
 from fastapi_websocket_pubsub.logger import describe_error, get_logger
 
 # Enough to keep a distant peer busy, and a fixed number of tasks for one that is stuck.
@@ -171,7 +176,8 @@ class WebSocketRpcEventNotifier(EventNotifier):
         except Exception as exc:  # noqa: BLE001 - serializers of application types may raise.
             topics = sorted({subscription.topic for subscription in subscriptions})
             get_logger("EventNotifier").error(
-                f"An event on {topics} was not sent to peers ({type(exc).__name__})"
+                f"An event on {str(topics)[:MAX_NAME_LOGGED]} was not sent to peers "
+                f"({type(exc).__name__})"
             )
             return
         for subscription in subscriptions:
@@ -305,8 +311,8 @@ class WebSocketRpcEventNotifier(EventNotifier):
         try:
             self.undelivered(channel, pending)
         except Exception as exc:  # noqa: BLE001 - an override may raise anything.
-            get_logger("EventNotifier").warning(
-                f"Observing undelivered messages failed ({type(exc).__name__})"
+            get_logger("EventNotifier").error(
+                f"Observing undelivered messages failed {describe_error(exc, self.undelivered)}"
             )
 
     async def _disconnect(self, peer: _Peer, reason: str) -> None:

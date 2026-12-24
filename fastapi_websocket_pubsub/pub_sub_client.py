@@ -11,7 +11,7 @@ from fastapi_websocket_rpc import RpcChannel, WebSocketRpcClient
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 
 from fastapi_websocket_pubsub.callbacks import run_callback
-from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS
+from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, MAX_NAME_LOGGED
 from fastapi_websocket_pubsub.exceptions import (
     PubSubClientException,
     PubSubClientInvalidStateException,
@@ -460,7 +460,8 @@ class PubSubClient:
         for callback, result in zip(callbacks, results, strict=True):
             if isinstance(result, BaseException):
                 get_logger("PubSubClient").error(
-                    f"A callback for topic {topic!r} failed {describe_error(result, callback)}"
+                    f"A callback for topic {topic[:MAX_NAME_LOGGED]!r} failed "
+                    f"{describe_error(result, callback)}"
                 )
 
     def start_client(

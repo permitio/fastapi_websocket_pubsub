@@ -10,12 +10,18 @@ from broadcaster import Broadcast
 from fastapi_websocket_rpc.logger import LoggingModes, logging_config
 from typing_extensions import override
 
-from fastapi_websocket_pubsub import EventBroadcaster, EventNotifier, PubSubClient
+from fastapi_websocket_pubsub import (
+    EventBroadcaster,
+    EventNotifier,
+    PubSubClient,
+    Subscription,
+    WebSocketRpcEventNotifier,
+)
+from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 
 if TYPE_CHECKING:
     from collections.abc import Generator
 
-    from fastapi_websocket_pubsub import Subscription
     from fastapi_websocket_pubsub.pub_sub_client import TopicCallback
 
 
@@ -174,3 +180,31 @@ async def test_event_that_cannot_be_broadcast_is_an_error_that_names_its_topic(
     assert record.getMessage().startswith(
         "An event on 'books' was not sent to other servers (PydanticSerializationError) at "
     )
+
+
+async def test_long_topics_are_cut_in_every_log_line(caplog: pytest.LogCaptureFixture) -> None:
+    class Notifier(WebSocketRpcEventNotifier):
+        @override
+        async def notify(self, *args: object, **kwargs: object) -> None:
+            raise ValueError
+
+    class Bridge(EventBroadcaster):
+        @override
+        async def receive_broadcast(self, notification: BroadcastNotification) -> None:
+            await super().receive_broadcast(notification)
+            raise ValueError
+
+    topic = "books" * 1000
+    bridge = Bridge("memory://", Notifier())
+    subscription = Subscription(id="1", subscriber_id="1", topic=topic)
+    await PubSubClient([topic], fail_with_data).trigger_topic(topic)
+    async with bridge:
+        await bridge._broadcast(subscription, object())
+        note = BroadcastNotification(notifier_id="other", topics=[topic], data=None)
+        await bridge._receive(note.model_dump_json())
+        await asyncio.sleep(0.01)
+    notifier = WebSocketRpcEventNotifier()
+    notifier._hand_over([subscription], object())
+    lines = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert len(lines) == 5
+    assert max(map(len, lines)) < 500
