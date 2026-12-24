@@ -12,8 +12,16 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Permit.io, Ltd.", email = "support@permit.io" }]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Framework :: AsyncIO",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
     "Typing :: Typed",
 ]
@@ -34,6 +42,7 @@ kafka = ["permit-broadcaster[kafka]>=0.3.0,<1"]
 all = ["permit-broadcaster[redis,postgres,kafka]>=0.3.0,<1"]
 
 [project.urls]
+Changelog = "https://github.com/permitio/fastapi_websocket_pubsub/blob/master/CHANGELOG.md"
 Repository = "https://github.com/permitio/fastapi_websocket_pubsub"
 Issues = "https://github.com/permitio/fastapi_websocket_pubsub/issues"
 
