@@ -19,6 +19,7 @@ from wire_peer import Peer, open_peer
 
 from fastapi_websocket_pubsub import (
     DeliveryLimits,
+    EventBroadcaster,
     EventNotifier,
     PubSubEndpoint,
     RpcEventServerMethods,
@@ -386,6 +387,8 @@ def test_one_thing_cannot_be_configured_twice() -> None:
     rpc = WebsocketRPCEndpoint()
     with pytest.raises(ValueError, match="connection_manager"):
         PubSubEndpoint(endpoint=rpc, connection_manager=ConnectionManager())
+    with pytest.raises(ValueError, match="rpc_channel_get_remote_id"):
+        PubSubEndpoint(endpoint=rpc, rpc_channel_get_remote_id=True)
     with pytest.raises(ValueError, match="delivery_limits"):
         PubSubEndpoint(notifier=EventNotifier(), delivery_limits=DeliveryLimits())
     configured = WebsocketRPCEndpoint(RpcEventServerMethods(EventNotifier()))
@@ -454,6 +457,21 @@ async def test_methods_may_come_from_a_partial(app: "FastAPI", uri: str) -> None
         assert await peer.event() == ("books", 1)
         await peer.send("subscribe", topics=["orders", "books", "music"])
         assert await peer.closed() == (1008, "a call may name 2 topics")
+
+
+def test_a_factory_must_use_the_notifier_it_is_given() -> None:
+    def own_notifier(_: EventNotifier) -> RpcEventServerMethods:
+        return RpcEventServerMethods(WebSocketRpcEventNotifier())
+
+    bridge = EventBroadcaster("memory://", EventNotifier())
+    with pytest.raises(ValueError, match="share a notifier"):
+        PubSubEndpoint(methods_class=own_notifier, broadcaster=bridge)
+    with pytest.raises(ValueError, match="share a notifier"):
+        PubSubEndpoint(methods_class=own_notifier, notifier=EventNotifier())
+    with pytest.raises(ValueError, match="share a notifier"):
+        PubSubEndpoint(methods_class=own_notifier, delivery_limits=DeliveryLimits())
+    endpoint = PubSubEndpoint(methods_class=own_notifier)
+    assert endpoint.notifier is endpoint.methods.event_notifier
 
 
 def test_a_factory_must_return_server_methods() -> None:

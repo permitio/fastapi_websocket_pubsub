@@ -73,39 +73,23 @@ class PubSubEndpoint:
         if endpoint is not None and connection_manager is not None:
             msg = "Cannot override connection_manager on an already configured endpoint"
             raise ValueError(msg)
+        if endpoint is not None and rpc_channel_get_remote_id:
+            msg = "Set rpc_channel_get_remote_id on the endpoint that is already configured"
+            raise ValueError(msg)
         self.endpoint = endpoint or WebsocketRPCEndpoint(
             manager=connection_manager, rpc_channel_get_remote_id=rpc_channel_get_remote_id
         )
-        existing = self.endpoint.methods
         if isinstance(broadcaster, EventBroadcaster):
             if notifier is not None and notifier is not broadcaster.notifier:
                 msg = "The broadcaster and endpoint must share a notifier"
                 raise ValueError(msg)
             notifier = broadcaster.notifier
-        if delivery_limits is not None and (
-            notifier is not None or isinstance(existing, RpcEventServerMethods)
-        ):
-            msg = "Set delivery_limits on the notifier that is already configured"
-            raise ValueError(msg)
-        if isinstance(existing, RpcEventServerMethods):
-            if methods_class is not None:
-                msg = "Cannot override methods_class on an already configured endpoint"
+        if delivery_limits is not None:
+            if notifier is not None or isinstance(self.endpoint.methods, RpcEventServerMethods):
+                msg = "Set delivery_limits on the notifier that is already configured"
                 raise ValueError(msg)
-            if notifier is not None and notifier is not existing.event_notifier:
-                msg = "The RPC methods and endpoint must share a notifier"
-                raise ValueError(msg)
-            self.methods = existing
-        elif type(existing) is RpcMethodsBase:
-            self.methods = (methods_class or RpcEventServerMethods)(
-                notifier if notifier is not None else WebSocketRpcEventNotifier(delivery_limits)
-            )
-            if not isinstance(self.methods, RpcEventServerMethods):
-                msg = "methods_class must return RpcEventServerMethods"
-                raise TypeError(msg)
-            self.endpoint.methods = self.methods
-        else:
-            msg = "The RPC endpoint must use default methods or RpcEventServerMethods"
-            raise ValueError(msg)
+            notifier = WebSocketRpcEventNotifier(delivery_limits)
+        self.methods = self._configure_methods(methods_class, notifier)
         self.notifier = self.methods.event_notifier
         self.broadcaster = (
             EventBroadcaster(broadcaster, self.notifier)
@@ -118,6 +102,32 @@ class PubSubEndpoint:
         self._id = self.notifier.gen_subscriber_id()
         self._subscriber_id = self.notifier.gen_subscriber_id()
         self._ignore_broadcaster_disconnected = ignore_broadcaster_disconnected
+
+    def _configure_methods(
+        self,
+        methods_class: "Callable[[EventNotifier], RpcEventServerMethods] | None",
+        notifier: "EventNotifier | None",
+    ) -> RpcEventServerMethods:
+        """Get the methods that the RPC endpoint has, or give it new ones."""
+        methods = self.endpoint.methods
+        if type(methods) is RpcMethodsBase:
+            methods = (methods_class or RpcEventServerMethods)(
+                notifier if notifier is not None else WebSocketRpcEventNotifier()
+            )
+            if not isinstance(methods, RpcEventServerMethods):
+                msg = "methods_class must return RpcEventServerMethods"
+                raise TypeError(msg)
+            self.endpoint.methods = methods
+        elif not isinstance(methods, RpcEventServerMethods):
+            msg = "The RPC endpoint must use default methods or RpcEventServerMethods"
+            raise ValueError(msg)
+        elif methods_class is not None:
+            msg = "Cannot override methods_class on an already configured endpoint"
+            raise ValueError(msg)
+        if notifier is not None and notifier is not methods.event_notifier:
+            msg = "The RPC methods and endpoint must share a notifier"
+            raise ValueError(msg)
+        return methods
 
     async def subscribe(
         self, topics: "TopicList | Topic", callback: "EventCallback"
