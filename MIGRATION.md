@@ -106,6 +106,9 @@ broadcaster, `permit-broadcaster` 0.3. Read
 - `await client.disconnect()` also ends a pending connection attempt and the wait before the
   next one. It no longer raises the error of a client that failed or was cancelled. Use
   `await client.wait_until_done()` to get that error.
+- A client runs once at a time. `run()` and `start_client()` raise
+  `PubSubClientInvalidStateException` while it runs. Version 1.0.1 started a second run, and
+  both used the same state.
 - `disconnect()` returns at once when a callback calls it. The client then cancels its running
   connect and topic callbacks, and waits for the disconnect callbacks.
 - A connect callback is cancelled when its connection closes or when another connect callback
