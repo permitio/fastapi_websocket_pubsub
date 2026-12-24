@@ -954,46 +954,103 @@ async def test_topics_changed_while_connecting_reach_the_server(app: "FastAPI", 
         await received.wait()
 
 
-@pytest.mark.parametrize("connecting", [False, True])
-async def test_a_topic_leaves_a_server_that_cannot_unsubscribe(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, *, connecting: bool
-) -> None:
-    Waits(monkeypatch)
-    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.UNSUBSCRIBE_TIMEOUT", 0.1)
+UNSUBSCRIBE_TIMEOUT = "fastapi_websocket_pubsub.pub_sub_client.UNSUBSCRIBE_TIMEOUT"
+
+
+@asynccontextmanager
+async def server_without_unsubscribe(
+    proceed: asyncio.Event, *, event: bool = False
+) -> "AsyncGenerator[tuple[str, asyncio.Queue[list[str]]]]":
+    """Answer as a release before 1.0.1, and list the topics of each subscribe call."""
     subscribed: asyncio.Queue[list[str]] = asyncio.Queue()
-    proceed = asyncio.Event()
 
     async def answer(connection: "ServerConnection") -> None:
         async for message in connection:
             request = json.loads(message)["request"]
             if request["method"] == "unsubscribe":
-                # A release without this method reads nothing more and leaves the socket open.
+                # This server reads nothing more and leaves the socket open.
                 await connection.wait_closed()
                 return
             if request["method"] == "subscribe":
                 subscribed.put_nowait(request["arguments"]["topics"])
                 await proceed.wait()
             await connection.send(pong(request["call_id"]))
+            if event and request["method"] == "subscribe" and "a" in request["arguments"]["topics"]:
+                arguments = {"subscription": {"topic": "a"}}
+                notify = {"method": "notify", "arguments": arguments, "call_id": "1"}
+                await connection.send(json.dumps({"request": notify}))
 
     async with serve(answer, "127.0.0.1", 0) as server:
         port = next(iter(server.sockets)).getsockname()[1]
-        url = f"ws://127.0.0.1:{port}/pubsub"
-        async with (
-            asyncio.timeout(SOON),
-            PubSubClient(["a", "b"], ignore, server_uri=url) as client,
-        ):
-            assert await subscribed.get() == ["a", "b"]
-            if connecting:
+        yield f"ws://127.0.0.1:{port}/pubsub", subscribed
+
+
+@pytest.mark.parametrize("own_limit", [False, True])
+async def test_a_server_that_does_not_answer_unsubscribe_is_left(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, *, own_limit: bool
+) -> None:
+    Waits(monkeypatch)
+    if not own_limit:
+        monkeypatch.setattr(UNSUBSCRIBE_TIMEOUT, 0.1)
+    limit = 0.3 if own_limit else None
+    proceed = asyncio.Event()
+    proceed.set()
+    async with server_without_unsubscribe(proceed) as (url, subscribed), asyncio.timeout(SOON):
+        client = PubSubClient(["a", "b"], ignore, server_uri=url, default_response_timeout=limit)
+        async with client:
+            await client.wait_until_ready()
+            with pytest.raises(RpcChannelClosedException, match="did not answer unsubscribe"):
                 await client.unsubscribe("a")
-                proceed.set()
-            else:
-                proceed.set()
-                await client.wait_until_ready()
-                with pytest.raises(RpcChannelClosedException):
-                    await client.unsubscribe("a")
+            assert await subscribed.get() == ["a", "b"]
             assert await subscribed.get() == ["b"]
             await client.wait_until_ready()
-    assert "unsubscribe" in warnings(caplog)[0]
+    assert f"unsubscribe in {limit or 0.1} seconds" in warnings(caplog)[0]
+
+
+async def test_a_topic_removed_while_connecting_leaves_a_server_without_unsubscribe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    Waits(monkeypatch)
+    monkeypatch.setattr(UNSUBSCRIBE_TIMEOUT, 0.1)
+    proceed = asyncio.Event()
+    async with (
+        server_without_unsubscribe(proceed) as (url, subscribed),
+        asyncio.timeout(SOON),
+        PubSubClient(["a", "b"], ignore, server_uri=url) as client,
+    ):
+        assert await subscribed.get() == ["a", "b"]
+        await client.unsubscribe("a")
+        proceed.set()
+        assert await subscribed.get() == ["b"]
+        await client.wait_until_ready()
+
+
+async def test_a_callback_that_unsubscribes_is_cancelled_when_the_connection_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    Waits(monkeypatch)
+    monkeypatch.setattr(UNSUBSCRIBE_TIMEOUT, 0.1)
+    outcomes: list[type[BaseException]] = []
+
+    async def drop(topic: str, data: object = None) -> None:
+        assert (topic, data) == ("a", None)
+        try:
+            await client.unsubscribe(topic)
+        except BaseException as error:
+            outcomes.append(type(error))
+            raise
+
+    proceed = asyncio.Event()
+    proceed.set()
+    async with (
+        server_without_unsubscribe(proceed, event=True) as (url, subscribed),
+        asyncio.timeout(SOON),
+        PubSubClient(["a", "b"], drop, server_uri=url) as client,
+    ):
+        assert await subscribed.get() == ["a", "b"]
+        assert await subscribed.get() == ["b"]
+        await client.wait_until_ready()
+    assert outcomes == [asyncio.CancelledError]
 
 
 async def test_a_started_client_that_ends_for_good_logs_an_error(

@@ -180,7 +180,10 @@ async def big_event(uri: str) -> object:
 
 
 async def later_topics(uri: str) -> object:
-    async with connected(uri) as (client, inbox), connected(uri) as (publisher, _):
+    async with (
+        connected(uri, default_response_timeout=5) as (client, inbox),
+        connected(uri) as (publisher, _),
+    ):
         first = await cast("Any", client.subscribe("orders", inbox.receive))
         await publish(publisher, "orders", 1)
         received = await inbox.take(1)

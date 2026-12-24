@@ -7,8 +7,8 @@ upgrade, use [the 2.0 migration skill][skill2].
 Clients and servers of 0.3, 1.0 and 2.0 work together, so you can update them one at a time and in
 any order. One call is an exception: a server before 1.0.1 never answers
 `await client.unsubscribe(...)`. Update such servers before you use it. A client of 2.0 raises
-`RpcChannelClosedException` after 10 seconds and connects again without the topic, but misses the
-events of that time.
+`RpcChannelClosedException` after 30 seconds and connects again without the topic, but misses the
+events of that time. Pass `default_response_timeout` to `PubSubClient` for a shorter wait.
 
 | Your application | Steps |
 | --- | --- |

@@ -40,7 +40,7 @@ SETTLED_SECONDS = 60
 MIN_WAIT_SECONDS = 0.1
 MAX_WAIT_SECONDS = 120
 MAX_REFUSAL_WAIT_SECONDS = 30
-UNSUBSCRIBE_TIMEOUT = 10
+UNSUBSCRIBE_TIMEOUT = 30
 POLICY_VIOLATION = 1008
 TRY_AGAIN_LATER = 1013
 ALREADY_RUNNING = "Client already running"
@@ -463,12 +463,14 @@ class PubSubClient:
         """Remove a topic with all its callbacks, or every topic for ALL_TOPICS.
 
         Await the result: a client that is ready tells the server only then. A server before
-        1.0.1 cannot drop a topic and never answers. After 10 seconds without an answer the
-        client closes the connection, and connects again with the topics it still has.
+        1.0.1 cannot drop a topic and never answers. After 30 seconds without an answer, or
+        after default_response_timeout, the client closes the connection, and connects again
+        with the topics it still has.
 
         Returns:
             An awaitable for the reply of the server, or for None when there is nothing to tell.
-            It raises RpcChannelClosedException when the connection closes before the reply.
+            It raises RpcChannelClosedException when the connection closes before the reply. In
+            a topic or connect callback, that close cancels the callback instead.
         """
         if topic == ALL_TOPICS:
             topics = list(self._callbacks)
@@ -484,13 +486,16 @@ class PubSubClient:
     @staticmethod
     async def _unsubscribe_later(channel: RpcChannel, topics: "list[Topic]") -> "RpcResponse[bool]":
         args: dict[str, object] = {"topics": topics}
+        limit = channel.default_response_timeout
+        if limit is None:
+            limit = UNSUBSCRIBE_TIMEOUT
         try:
-            answer = await channel.call("unsubscribe", args, timeout=UNSUBSCRIBE_TIMEOUT)
+            answer = await channel.call("unsubscribe", args, timeout=limit)
         except TimeoutError as failure:
             # A server before 1.0.1 has no such method. The call ends all its subscriptions of
             # this client, without a reply and without a close.
             get_logger("PubSubClient").warning(
-                f"The server did not answer unsubscribe in {UNSUBSCRIBE_TIMEOUT} seconds, as "
+                f"The server did not answer unsubscribe in {limit} seconds, as "
                 "releases before 1.0.1 do. Connecting again without the topics"
             )
             await channel.close()
