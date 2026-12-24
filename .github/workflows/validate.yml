@@ -33,7 +33,7 @@ jobs:
           require-checksums: true
           # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
           checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
-          python-version: '3.13.18'
+          python-version: '3.14.10'
           enable-cache: false
       - name: Require a stable release of a merged commit
         if: github.event_name == 'release'
@@ -96,7 +96,7 @@ jobs:
         python: ['3.11', '3.12', '3.13', '3.14', '3.15']
         resolution: [lowest-direct, highest]
         include:
-          - python: '3.13.18'
+          - python: '3.14.10'
             resolution: locked
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -160,7 +160,7 @@ jobs:
           require-checksums: true
           # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
           checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
-          python-version: '3.13.18'
+          python-version: '3.14.10'
           enable-cache: false
       - name: Build from clean source and check contents
         run: |

@@ -38,7 +38,7 @@ jobs:
           require-checksums: true
           # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
           checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
-          python-version: '3.13.18'
+          python-version: '3.14.10'
           enable-cache: false
       - name: Install the locked environment
         run: uv sync --locked --all-extras
@@ -74,7 +74,7 @@ jobs:
           require-checksums: true
           # uv 0.13.15 for x86_64-unknown-linux-gnu. Refresh with uv.lock.
           checksum: 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
-          python-version: '3.13.18'
+          python-version: '3.14.10'
           enable-cache: false
       - name: Set up Trivy
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
