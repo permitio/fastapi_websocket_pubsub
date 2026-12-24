@@ -118,7 +118,7 @@ def make_bridge(
     backbone: Backbone, connection: type[FakeConnection] = FakeConnection, **options: Any
 ) -> EventBroadcaster:
     transport = cast("type[Broadcast]", cast("object", partial(connection, backbone)))
-    options = {"backoff_min": 0.01, "backoff_max": 0.02} | options
+    options = {"backoff_min": 0.01, "backoff_max": 0.02, "settle_seconds": 0} | options
     return EventBroadcaster(
         CREDENTIALS_URL, EventNotifier(), channel="orders", broadcast_type=transport, **options
     )
@@ -276,6 +276,148 @@ async def test_silent_backbone_does_not_hold_up_the_first_listener(backbone: Bac
             await until(lambda: backbone.attempts > 1)
 
 
+class Hooks:
+    """Record the hooks of a bridge. `release` lets a reconnect hook finish."""
+
+    def __init__(self, bridge: EventBroadcaster) -> None:
+        self.calls: list[str] = []
+        self.release = asyncio.Event()
+        self.release.set()
+        bridge.on_disconnect(self.lost)
+        bridge.on_reconnect(self.back)
+
+    async def lost(self) -> None:
+        self.calls.append("lost")
+
+    async def back(self) -> None:
+        self.calls.append("back")
+        await self.release.wait()
+        self.calls.append("done")
+
+
+async def reconnect(backbone: Backbone) -> None:
+    attempts = backbone.attempts
+    backbone.drop_readers()
+    await until(lambda: backbone.attempts > attempts and backbone.readers)
+
+
+async def test_hooks_run_once_per_gap(backbone: Backbone, caplog: pytest.LogCaptureFixture) -> None:
+    bridge = make_bridge(backbone)
+
+    async def failing() -> None:
+        msg = "private hook detail"
+        raise RuntimeError(msg)
+
+    async def removed() -> None:
+        pytest.fail("The hook was removed")
+
+    for register in (bridge.on_disconnect, bridge.on_reconnect):
+        register(failing)
+        register(removed)()
+    hooks = Hooks(bridge)
+    async with bridge:
+        await asyncio.sleep(0.02)
+        assert hooks.calls == []
+        backbone.cut()
+        attempts = backbone.attempts
+        await until(lambda: backbone.attempts > attempts + 2)
+        assert hooks.calls == ["lost"]
+        backbone.restore()
+        await until(lambda: hooks.calls == ["lost", "back", "done"])
+        await reconnect(backbone)
+        await until(lambda: hooks.calls == ["lost", "back", "done"] * 2)
+        await asyncio.sleep(0.02)
+        assert len(hooks.calls) == 6
+    assert "hook failed (RuntimeError)" in caplog.text
+    assert "private hook detail" not in caplog.text
+
+
+async def test_gaps_during_a_slow_hook_run_one_more_recovery(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+    received = await collect(bridge)
+    hooks = Hooks(bridge)
+    hooks.release.clear()
+    async with bridge:
+        await reconnect(backbone)
+        await until(lambda: hooks.calls == ["lost", "back"])
+        await reconnect(backbone)
+        await reconnect(backbone)
+        # The reader reads while the hook runs.
+        backbone.send_note("paid", 1)
+        await until(lambda: received == [1])
+        assert hooks.calls == ["lost", "back", "lost"]
+        hooks.release.set()
+        await until(lambda: len(hooks.calls) == 6)
+        await asyncio.sleep(0.02)
+        assert hooks.calls == ["lost", "back", "lost", "done", "back", "done"]
+
+
+async def test_connection_lost_while_settling_is_the_same_outage(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone, settle_seconds=0.1)
+    hooks = Hooks(bridge)
+    async with bridge:
+        await reconnect(backbone)
+        await reconnect(backbone)
+        backbone.cut()
+        await asyncio.sleep(0.15)
+        assert hooks.calls == ["lost"]
+        backbone.restore()
+        await until(lambda: hooks.calls == ["lost", "back", "done"])
+        await asyncio.sleep(0.15)
+        assert hooks.calls == ["lost", "back", "done"]
+
+
+async def test_reader_outlives_the_last_client_during_a_recovery(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+    hooks = Hooks(bridge)
+    hooks.release.clear()
+    await bridge.connect()
+    reader = bridge.get_reader_task()
+    await reconnect(backbone)
+    await until(lambda: "back" in hooks.calls)
+    await bridge.close()
+    assert bridge.get_reader_task() is reader
+    assert backbone.readers
+    # A client that returns during the recovery keeps the reader.
+    await bridge.connect()
+    hooks.release.set()
+    await until(lambda: "done" in hooks.calls)
+    await asyncio.sleep(0.02)
+    assert backbone.readers
+    hooks.release.clear()
+    await reconnect(backbone)
+    await until(lambda: hooks.calls[-1] == "back")
+    await bridge.close()
+    hooks.release.set()
+    await until(lambda: bridge.get_reader_task() is None)
+    await until(lambda: backbone.open_connections == 0)
+
+
+async def test_gap_does_not_outlive_the_reader(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+    hooks = Hooks(bridge)
+    async with bridge:
+        backbone.cut()
+        await until(lambda: hooks.calls == ["lost"])
+    backbone.restore()
+    async with bridge:
+        await until(lambda: backbone.readers)
+        await asyncio.sleep(0.02)
+        assert hooks.calls == ["lost"]
+
+
+async def test_reader_started_again_after_giving_up_recovers_the_gap(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone, max_retries=1)
+    hooks = Hooks(bridge)
+    async with bridge:
+        backbone.cut()
+        await bridge.wait_until_done()
+        assert hooks.calls == ["lost"]
+        backbone.restore()
+        async with bridge:
+            await until(lambda: hooks.calls == ["lost", "back", "done"])
+
+
 async def test_url_that_can_never_work_is_not_retried() -> None:
     bridge = EventBroadcaster("unknown://host", EventNotifier())
     with pytest.raises(ValueError, match="Unsupported backend"):
@@ -380,8 +522,8 @@ async def test_slow_or_failing_subscriber_does_not_stop_the_reader(backbone: Bac
         attempts = backbone.attempts
         backbone.drop_readers()
         await until(lambda: backbone.attempts > attempts)
-    # Stopping the reader stops the delivery that is still running.
-    assert received == ["good", "stopped"]
+    # Stopping the reader, here once the recovery is over, stops the delivery still running.
+    await until(lambda: received == ["good", "stopped"])
 
 
 async def test_clients_stay_connected_during_an_outage(

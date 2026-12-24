@@ -79,6 +79,8 @@ class EventBroadcaster:
             further failure, and half of each wait is random.
         backoff_max: Upper bound of that wait, in seconds.
         operation_timeout: Seconds one connect, subscribe, publish or disconnect may take.
+        settle_seconds: Seconds a recovery waits after a reconnect, so that other servers are
+            subscribed again too.
     """
 
     def __init__(
@@ -93,6 +95,7 @@ class EventBroadcaster:
         backoff_min: float = 0.5,
         backoff_max: float = 30.0,
         operation_timeout: float = 10.0,
+        settle_seconds: float = 2.0,
     ) -> None:
         self.notifier = notifier
         self._broadcast_url = broadcast_url
@@ -104,6 +107,7 @@ class EventBroadcaster:
         self._backoff_min = backoff_min
         self._backoff_max = backoff_max
         self._operation_timeout = operation_timeout
+        self._settle_seconds = settle_seconds
         self._listen_count = 0
         self._share_count = 0
         # Two locks, so that a local publish does not wait for a reader that is connecting.
@@ -111,9 +115,42 @@ class EventBroadcaster:
         self._share_lock = asyncio.Lock()
         self._subscription_task: asyncio.Task[None] | None = None
         self.listening_broadcast_channel: Broadcast | None = None
+        self._connected = False
+        # The subscription was lost and is not back yet.
+        self._gap_open = False
+        self._gap_count = 0
+        # A lost subscription whose on_reconnect hooks have not started yet.
+        self._resync_due = False
+        self._settled_at = 0.0
+        self._recovery: asyncio.Task[None] | None = None
+        self._disconnect_hooks: Hooks = {}
+        self._reconnect_hooks: Hooks = {}
         self._give_up_hooks: Hooks = {}
         # The event loop keeps only weak references to tasks.
         self._tasks: set[asyncio.Task[None]] = set()
+
+    def on_disconnect(self, callback: HookCallback) -> Callable[[], None]:
+        """Run a callback when an established subscription to the backbone is lost.
+
+        Connections lost again before `on_reconnect` ran belong to the same outage and do not run
+        it again. Hooks run in the background, one after the other.
+
+        Returns:
+            A function that removes the callback.
+        """
+        return self._register(self._disconnect_hooks, callback)
+
+    def on_reconnect(self, callback: HookCallback) -> Callable[[], None]:
+        """Run a callback once the backbone is back after an outage and has settled.
+
+        Messages from other servers were missed during the outage, so this is the place to bring
+        subscribers up to date. It does not run for the first connection. The reader keeps reading
+        meanwhile, and keeps running even if the callback disconnects every client.
+
+        Returns:
+            A function that removes the callback.
+        """
+        return self._register(self._reconnect_hooks, callback)
 
     def on_give_up(self, callback: HookCallback) -> Callable[[], None]:
         """Run a callback when `max_retries` attempts in a row failed, before the reader ends.
@@ -244,8 +281,10 @@ class EventBroadcaster:
         return self._subscription_task
 
     async def _stop_idle_reader(self) -> None:
-        if self._listen_count:
+        # A recovery may disconnect the last client. The reader stays until it is over.
+        if self._listen_count or self._recovery is not None:
             return
+        self._connected = self._gap_open = self._resync_due = False
         task, self._subscription_task = self._subscription_task, None
         if task is not None:
             task.cancel()
@@ -297,8 +336,7 @@ class EventBroadcaster:
             ):
                 limit.reschedule(None)
                 subscribed_at = loop.time()
-                self.listening_broadcast_channel = channel
-                logger.info("Broadcast reader subscribed")
+                self._note_subscribed(channel)
                 attempted.set()
                 cause = "connection closed"
                 try:
@@ -312,7 +350,7 @@ class EventBroadcaster:
                     # Unsubscribing over a connection that went silent must not block either.
                     limit.reschedule(loop.time() + self._operation_timeout)
                     self.listening_broadcast_channel = None
-                logger.warning("Broadcast connection lost (%s). Reconnecting", cause)
+                self._note_lost(cause)
         except Exception as exc:  # noqa: BLE001 - every failure is a failed attempt.
             if subscribed_at is None:
                 # Never include the URL, user info or raw driver exception in logs.
@@ -322,6 +360,44 @@ class EventBroadcaster:
         return received or loop.time() - subscribed_at >= max(
             self._backoff_max, MIN_SESSION_SECONDS
         )
+
+    def _note_subscribed(self, channel: Broadcast) -> None:
+        self.listening_broadcast_channel = channel
+        self._connected = True
+        self._gap_open = False
+        self._settled_at = asyncio.get_running_loop().time() + self._settle_seconds
+        logger.info("Broadcast reader subscribed")
+        if self._resync_due and self._recovery is None:
+            self._recovery = self._spawn(self._recover())
+
+    def _note_lost(self, cause: str) -> None:
+        logger.warning("Broadcast connection lost (%s). Reconnecting", cause)
+        self._connected = False
+        self._gap_open = True
+        self._gap_count += 1
+        if not self._resync_due:
+            self._resync_due = True
+            self._spawn(self._run_hooks(self._disconnect_hooks))
+
+    async def _recover(self) -> None:
+        """Run the reconnect hooks for a gap, and once more if another gap came meanwhile."""
+        try:
+            await self._resync()
+        finally:
+            self._recovery = None
+            async with self._listen_lock:
+                await self._stop_idle_reader()
+
+    async def _resync(self) -> None:
+        while self._connected:
+            gap = self._gap_count
+            await asyncio.sleep(self._settled_at - asyncio.get_running_loop().time())
+            # When the subscription was lost again, its next recovery covers this gap too.
+            if self._gap_count == gap:
+                self._resync_due = False
+                await self._run_hooks(self._reconnect_hooks)
+                if self._gap_count == gap:
+                    return
 
     def _receive(self, message: str, deliveries: set[asyncio.Task[None]]) -> None:
         try:

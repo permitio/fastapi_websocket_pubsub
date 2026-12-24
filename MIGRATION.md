@@ -72,6 +72,8 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
   backend or a missing driver still raises.
 - `wait_until_done()` and the reader task no longer raise a driver error. They return after the
   reader gave up.
+- Messages from other servers are missed during an outage. Register `on_reconnect` to bring
+  subscribers up to date after it. `on_disconnect` and `on_give_up` report the other changes.
 
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
