@@ -57,6 +57,8 @@ dev = [
 [tool.uv]
 required-version = ">=0.13.4"
 exclude-newer = "7 days"
+# Our own packages need no waiting time: a release here follows theirs.
+exclude-newer-package = { fastapi-websocket-rpc = false, permit-broadcaster = false }
 
 # Remove both entries when these versions are on PyPI.
 [tool.uv.sources]
