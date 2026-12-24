@@ -103,7 +103,7 @@ branch = true
 relative_files = true
 
 [tool.coverage.report]
-fail_under = 85
+fail_under = 97
 
 [tool.ruff]
 line-length = 100
