@@ -68,7 +68,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
   restriction or to `restrict`, because the background publication carries no channel.
 - `publish(sync=True)` replies once the event is handed to the delivery of every subscribed client
   and the callbacks of this server have run. It no longer waits for other clients to acknowledge.
-- A `publish(sync=False)` that was accepted finishes even if its client disconnects.
+- A `publish(sync=False)` that was accepted finishes even if its client disconnects. While 100
+  of them run for one client, its next one is accepted once one of them ended.
 - An exception from a subscribe or unsubscribe hook closes the connection with status 1011.
 
 ## Endpoint hooks

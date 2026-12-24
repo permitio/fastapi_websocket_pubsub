@@ -3,10 +3,13 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from fastapi_websocket_rpc import RpcMethodsBase, RpcRefusedError
+from typing_extensions import override
 
 from fastapi_websocket_pubsub.logger import get_logger
 
 if TYPE_CHECKING:
+    from fastapi_websocket_rpc import RpcChannel
+
     from fastapi_websocket_pubsub.event_notifier import (
         EventNotifier,
         Subscription,
@@ -16,6 +19,9 @@ if TYPE_CHECKING:
     from fastapi_websocket_pubsub.pub_sub_client import PubSubClient
 
 logger = get_logger("PubSubServer")
+
+# Publications with sync=False that one peer may have running at once.
+MAX_BACKGROUND_PUBLICATIONS = 100
 
 
 def parse_topics(topics: object) -> "TopicList":
@@ -63,6 +69,13 @@ class RpcEventServerMethods(RpcMethodsBase):
         # The copy of these methods for each connection shares this set, so a publication
         # outlives the connection of its publisher.
         self._publications: set[asyncio.Task[None]] = set()
+        self._publication_slots = asyncio.Semaphore(MAX_BACKGROUND_PUBLICATIONS)
+
+    @override
+    def _set_channel_(self, channel: "RpcChannel") -> None:
+        super()._set_channel_(channel)
+        # Unlike the set above, each connection has its own.
+        self._publication_slots = asyncio.Semaphore(MAX_BACKGROUND_PUBLICATIONS)
 
     @property
     def subscriber_id(self) -> str:
@@ -118,7 +131,8 @@ class RpcEventServerMethods(RpcMethodsBase):
             sync: Reply once the event is handed to the delivery of each subscribed peer and
                 the callbacks of this server have run. No reply means that a peer received the
                 event. When False, reply after the checks and publish in the background. That
-                publication finishes even if this peer disconnects.
+                publication finishes even if this peer disconnects. While 100 of them run
+                for this peer, the reply and its next calls wait for one to end.
             notifier_id: Sender to exclude from delivery instead of this peer.
 
         Raises:
@@ -130,6 +144,7 @@ class RpcEventServerMethods(RpcMethodsBase):
             await self.event_notifier.notify(names, data, sender, self.channel)
             return True
         await self.event_notifier.restrict(names, self.channel)
+        await self._publication_slots.acquire()
         task = asyncio.create_task(self.event_notifier.notify(names, data, sender))
         self._publications.add(task)
         task.add_done_callback(self._publication_done)
@@ -137,6 +152,7 @@ class RpcEventServerMethods(RpcMethodsBase):
 
     def _publication_done(self, task: "asyncio.Task[None]") -> None:
         self._publications.discard(task)
+        self._publication_slots.release()
         if not task.cancelled() and (error := task.exception()) is not None:
             logger.warning("Background publication failed (%s)", type(error).__name__)
 

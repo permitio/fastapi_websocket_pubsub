@@ -236,6 +236,49 @@ async def test_a_background_publication_finishes_after_its_publisher_left(
         await finished.wait()
 
 
+async def test_a_publisher_waits_while_100_of_its_background_publications_run(
+    app: "FastAPI", uri: str
+) -> None:
+    endpoint = PubSubEndpoint()
+    endpoint.register_route(app)
+    release = asyncio.Event()
+    all_finished = asyncio.Event()
+    running: set[object] = set()
+    finished: list[object] = []
+    peak = 0
+
+    async def slow(_subscription: "Subscription", data: object) -> None:
+        nonlocal peak
+        running.add(data)
+        peak = max(peak, len(running))
+        await release.wait()
+        running.remove(data)
+        finished.append(data)
+        if len(finished) == 251:
+            all_finished.set()
+
+    await endpoint.subscribe("orders", slow)
+    async with open_peer(uri) as busy, open_peer(uri) as other, asyncio.timeout(10):
+        calls = [
+            asyncio.create_task(busy.call("publish", topics=["orders"], data=number, sync=False))
+            for number in range(250)
+        ]
+        await asyncio.gather(*calls[:100])
+        assert await other.call("subscribe", topics=["books"]) is True
+        assert await other.call("publish", topics=["orders"], data="other", sync=False) is True
+        await endpoint.publish("books", 1)
+        assert await other.event() == ("books", 1)
+        assert running == {*range(100), "other"}
+        assert not any(call.done() for call in calls[100:])
+
+        release.set()
+        assert await asyncio.gather(*calls) == [True] * 250
+        await all_finished.wait()
+        assert await busy.call("ping") == "pong"
+    assert peak == 101
+    assert sorted(finished, key=str) == sorted([*range(250), "other"], key=str)
+
+
 async def test_a_failed_background_publication_is_logged_by_type(
     app: "FastAPI", uri: str, caplog: pytest.LogCaptureFixture
 ) -> None:
