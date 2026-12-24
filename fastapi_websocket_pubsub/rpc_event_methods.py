@@ -200,7 +200,9 @@ class RpcEventClientMethods(RpcMethodsBase):
         super().__init__()
         self.client = client
 
-    # Released servers receive "None" as "str", which an annotation would change.
+    # Released servers receive "None" as "str". An annotation would change this reply, or the
+    # overrides that applications may write.
     async def notify(self, subscription: dict[str, str], data: object = None):  # noqa: ANN201
         """Dispatch an incoming notification to local callbacks."""
         await self.client.trigger_topic(topic=subscription["topic"], data=data)
+        return "None"

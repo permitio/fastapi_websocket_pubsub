@@ -231,7 +231,9 @@ def test_old_and_new_server_share_a_broker(released: str, relay: Relay) -> None:
 
 
 def without_ids(frame: str | bytes) -> str:
-    return re.sub(r"[0-9a-f]{32}", "<id>", str(frame))
+    # The RPC library marks its requests since 1.0. Its earlier releases ignore the mark.
+    text = str(frame).replace(',"typed_results":true', "")
+    return re.sub(r"[0-9a-f]{32}", "<id>", text)
 
 
 def server_frames(uri: str) -> list[list[str]]:

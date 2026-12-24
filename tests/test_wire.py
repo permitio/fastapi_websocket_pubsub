@@ -22,6 +22,8 @@ SERVER_REPLIES = [
     ("ping", {}, '"result":"pong","result_type":"str"'),
 ]
 CLIENT_REPLY = '"result":"None","result_type":"str"'
+# The RPC library marks its requests with this since 1.0. Its earlier releases ignore it.
+REQUEST_MARK = ',"typed_results":true'
 
 
 def request(method: str, arguments: dict[str, object]) -> str:
@@ -52,7 +54,7 @@ async def test_server_sends_an_event_as_released(app: "FastAPI", uri: str) -> No
         frame = str(await socket.recv())
     event = json.loads(frame)["request"]
     subscription = event["arguments"]["subscription"]
-    assert frame == (
+    assert frame.replace(REQUEST_MARK, "") == (
         '{"request":{"method":"notify","arguments":{"subscription":{'
         f'"id":"{subscription["id"]}","subscriber_id":"{subscription["subscriber_id"]}",'
         '"topic":"orders","notifier_id":null},"data":{"number":1}},'
@@ -60,7 +62,9 @@ async def test_server_sends_an_event_as_released(app: "FastAPI", uri: str) -> No
     )
 
 
-async def test_client_acknowledges_an_event_as_released(app: "FastAPI", uri: str) -> None:
+async def test_client_acknowledges_an_event_as_released(
+    app: "FastAPI", uri: str, caplog: pytest.LogCaptureFixture
+) -> None:
     acknowledged: asyncio.Queue[str] = asyncio.Queue()
 
     @app.websocket("/pubsub")
@@ -75,3 +79,5 @@ async def test_client_acknowledges_an_event_as_released(app: "FastAPI", uri: str
 
     async with PubSubClient(server_uri=uri), asyncio.timeout(5):
         assert await acknowledged.get() == response(CLIENT_REPLY)
+    # The RPC library warns when an older peer gets another value as text.
+    assert "notify" not in caplog.text
