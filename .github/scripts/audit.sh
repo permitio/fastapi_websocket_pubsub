@@ -9,8 +9,7 @@ fi
 report=$1
 requirements=$(mktemp) || exit 2
 trap 'unlink "$requirements"' EXIT
-if ! uv export --locked --all-extras --no-emit-project --no-annotate --no-header \
-  --no-emit-package fastapi-websocket-rpc --no-emit-package permit-broadcaster >"$requirements"; then
+if ! uv export --locked --all-extras --no-emit-project --no-annotate --no-header >"$requirements"; then
   echo 'Unable to export dependencies. Check uv.lock and the installed uv version.' >&2
   exit 2
 fi
