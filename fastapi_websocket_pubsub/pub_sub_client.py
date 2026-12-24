@@ -49,7 +49,10 @@ _enclosing_callbacks: ContextVar[frozenset[object]] = ContextVar(
 
 
 class SubscriptionsRefusedError(PubSubClientException):
-    """The server refused the topics that the client subscribes to on every connection."""
+    """A server of an earlier release refused the topics of the client.
+
+    It answers False. Servers since 2.0 close the connection with status 1008 instead.
+    """
 
 
 class _Completed:
