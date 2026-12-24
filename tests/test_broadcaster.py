@@ -423,6 +423,28 @@ async def test_connection_lost_while_settling_is_the_same_outage(backbone: Backb
         assert hooks.calls == ["lost", "back", "done"]
 
 
+async def test_reconnect_hooks_wait_for_a_slow_disconnect_hook(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+    frozen: list[bool] = []
+    release = asyncio.Event()
+
+    async def freeze() -> None:
+        await release.wait()
+        frozen.append(True)
+
+    async def thaw() -> None:
+        frozen.append(False)
+
+    bridge.on_disconnect(freeze)
+    bridge.on_reconnect(thaw)
+    async with bridge:
+        await reconnect(backbone)
+        await asyncio.sleep(0.02)
+        release.set()
+        await until(lambda: len(frozen) == 2)
+        assert frozen == [True, False]
+
+
 async def test_reader_outlives_the_last_client_during_a_recovery(backbone: Backbone) -> None:
     bridge = make_bridge(backbone)
     hooks = Hooks(bridge)
