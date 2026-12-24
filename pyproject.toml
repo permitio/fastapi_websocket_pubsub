@@ -34,7 +34,7 @@ dependencies = [
     "pydantic>=2.12.0,<3; python_version < '3.15'",
     "pydantic>=2.14.0,<3; python_version >= '3.15'",  # The first one with wheels for 3.15.
     "typing-extensions>=4.15.0,<5",
-    "websockets>=16.0,<18",
+    "websockets>=17.4,<18",  # 17.4 limits the frames of a message.
 ]
 
 [project.optional-dependencies]

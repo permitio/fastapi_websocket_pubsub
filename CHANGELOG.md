@@ -8,7 +8,8 @@ for changes to Python support and broker dependencies. Dates below are first upl
 Read [the migration guide][migration] before you update. Clients and servers of 0.3 and 1.0 keep
 working with this version.
 
-- Requires Python 3.11, Pydantic 2, `fastapi-websocket-rpc` 1.0 and `permit-broadcaster` 0.3.
+- Requires Python 3.11, FastAPI 0.135, Pydantic 2.12, websockets 17.4,
+  `fastapi-websocket-rpc` 1.0 and `permit-broadcaster` 0.3.
 - Each client gets its events on its own, in publish order. A slow client no longer holds up the
   others or the publisher. One that falls too far behind is closed with status 1013.
 - A subscriber holds each topic once, so an event arrives once.
