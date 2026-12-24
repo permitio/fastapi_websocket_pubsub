@@ -58,12 +58,18 @@ class Notifier(WebSocketRpcEventNotifier):
 
 
 class Methods(RpcEventServerMethods):
-    """Limit what one client may subscribe to and publish."""
+    """Limit what one client may subscribe to and publish.
 
-    def __init__(self, notifier: Notifier, *, max_topics: int) -> None:
+    Publications of clients do not go through `CustomServer.publish`, so they freeze here.
+    """
+
+    def __init__(
+        self, notifier: Notifier, *, max_topics: int, is_frozen: "Callable[[], bool]"
+    ) -> None:
         super().__init__(notifier)
         self.notifier = notifier
         self.max_topics = max_topics
+        self.is_frozen = is_frozen
 
     @override
     async def subscribe(self, topics: TopicList | Topic | None = None) -> bool:
@@ -86,6 +92,8 @@ class Methods(RpcEventServerMethods):
         if self.channel.context["role"] != "source":
             msg = "the token does not allow publishing"
             raise RpcRefusedError(msg)
+        if self.is_frozen():
+            return False
         return await super().publish(names, data, sync=sync, notifier_id=notifier_id)
 
 
@@ -111,13 +119,20 @@ class CustomServer(PubSubEndpoint):
         self.frozen = 0
         self.closed: asyncio.Queue[tuple[int | None, str | None]] = asyncio.Queue()
         super().__init__(
-            methods_class=lambda _: Methods(self.peer_notifier, max_topics=max_topics),
+            methods_class=lambda _: Methods(
+                self.peer_notifier, max_topics=max_topics, is_frozen=self.is_frozen
+            ),
             notifier=self.peer_notifier,
             broadcaster=self.bridge,
             on_disconnect=[self.note_closed],
             connection_manager=self.connections,
             ignore_broadcaster_disconnected=False,
         )
+
+    def is_frozen(self) -> bool:
+        """Tell whether publications are dropped, whoever sends them."""
+        # The gap ends before the clients were told, and starts before the hook ran.
+        return self.resync_due or self.bridge.in_gap
 
     async def freeze(self) -> None:
         """Hold publications until the clients were told to fetch what they missed."""
@@ -145,8 +160,7 @@ class CustomServer(PubSubEndpoint):
 
     @override
     async def publish(self, topics: TopicList | Topic, data: object = None) -> None:
-        # The gap ends before the clients were told, and starts before the hook ran.
-        if self.resync_due or self.bridge.in_gap:
+        if self.is_frozen():
             self.frozen += 1
             return
         await super().publish(topics, data)

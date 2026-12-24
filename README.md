@@ -267,6 +267,12 @@ event. With `sync=False` the reply comes right after the checks.
 | `on_connect`, `on_disconnect` | Lists of async functions called with the RPC channel. After a disconnect, `channel.close_code` and `channel.close_reason` say why. |
 | `on_error` | A list of async functions called with the channel and the exception of a failed call. |
 
+`endpoint.publish` and `endpoint.notify` serve the code of this server only. A client's `publish`
+goes from the methods class to the notifier. To stop publications for a while, override `publish`
+in a subclass of `PubSubEndpoint` **and** in the methods class, where you can return `False` to
+drop the event or raise `RpcRefusedError` to close the connection. A channel restriction can refuse
+publications too, but it also gets subscriptions and cannot tell the two apart.
+
 ## Test a checkout
 
 Development on `master` requires Python 3.11 or later. In a fresh terminal at the repository root,

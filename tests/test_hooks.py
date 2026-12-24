@@ -130,7 +130,11 @@ async def test_publications_freeze_in_a_gap_and_clients_resync_after_it(
 
     first.bridge.on_disconnect(on_lost)
     second_uri = f"{uri}/second/acme"
-    async with open_peer(f"{uri}/acme/reader") as near, open_peer(f"{second_uri}/reader") as far:
+    async with (
+        open_peer(f"{uri}/acme/reader") as near,
+        open_peer(f"{second_uri}/reader") as far,
+        open_peer(f"{uri}/acme/source") as near_source,
+    ):
         for peer in (near, far):
             assert await peer.call("subscribe", topics=["acme:orders"]) is True
         async with open_peer(f"{second_uri}/source") as source:
@@ -143,6 +147,8 @@ async def test_publications_freeze_in_a_gap_and_clients_resync_after_it(
             await lost.wait()
         await first.publish("acme:orders", "frozen")
         assert first.frozen == 1
+        frozen = await near_source.call("publish", topics=["acme:orders"], data="frozen")
+        assert frozen is False
         for peer in (near, far):
             assert await peer.call("ping") == "pong"
             assert peer.events.empty()

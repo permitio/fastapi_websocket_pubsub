@@ -140,7 +140,12 @@ class PubSubEndpoint:
         await self.notifier.unsubscribe(self._subscriber_id, topics)
 
     async def publish(self, topics: "TopicList | Topic", data: object = None) -> None:
-        """Deliver an event locally and share it with other servers when configured."""
+        """Deliver an event locally and share it with other servers when configured.
+
+        Publications of clients do not come through here. Their RPC methods hand them to the
+        notifier, so an override that drops or changes events does not see them. Override
+        `publish` of the methods class too.
+        """
         if self.broadcaster is None:
             await self.notifier.notify(topics, data, notifier_id=self._id)
         else:

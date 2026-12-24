@@ -80,7 +80,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
   that assigned to `endpoint.endpoint.manager` or to private lists of the RPC endpoint.
 - `methods_class` may be any callable that takes the notifier and returns
   `RpcEventServerMethods`. `endpoint.notify` calls `endpoint.publish`, so a subclass overrides
-  `publish` alone.
+  `publish` alone. As before, publications of clients reach neither: override `publish` of the
+  methods class for them.
 - When a client disconnects, the endpoint calls `notifier.forget(subscriber_id, channel)`. A
   notifier subclass that overrides `unsubscribe` to track clients that left must override
   `forget` too.
