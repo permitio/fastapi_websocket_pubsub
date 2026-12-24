@@ -162,8 +162,9 @@ class WebSocketRpcEventNotifier(EventNotifier):
             # The caller may change its object while the event waits in a queue.
             snapshot = from_json(encoded)
         except Exception as exc:  # noqa: BLE001 - serializers of application types may raise.
-            get_logger("EventNotifier").warning(
-                f"Event data cannot be sent to peers ({type(exc).__name__})"
+            topics = sorted({subscription.topic for subscription in subscriptions})
+            get_logger("EventNotifier").error(
+                f"An event on {topics} was not sent to peers ({type(exc).__name__})"
             )
             return
         for subscription in subscriptions:

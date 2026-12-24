@@ -7,7 +7,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from fastapi_websocket_pubsub.logger import get_logger
+from fastapi_websocket_pubsub.logger import describe_outage, get_logger
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -187,7 +187,7 @@ class BroadcastOutbox:
             self._hold(outgoing)
         self._failures += 1
         get_logger("EventBroadcaster").warning(
-            f"Broadcasting failed ({type(error).__name__}). "
+            f"Broadcasting failed {describe_outage(error)}. "
             f"Holding {len(self._queue)} broadcasts, dropped {self._dropped}"
         )
         if self._queue:

@@ -31,3 +31,16 @@ def describe_error(error: BaseException, callback: object) -> str:
             if path.parent.name not in _WRAPPERS:
                 return f"{description} at {path.parent.name}/{path.name}:{line}"
     return f"{description} in {getattr(callback, '__qualname__', type(callback).__name__)}"
+
+
+def describe_outage(error: BaseException) -> str:
+    """Tell why the broker cannot be used: the types of the errors and their number."""
+    root = error
+    while root.__cause__ is not None:
+        root = root.__cause__
+    reason = type(error).__name__
+    if root is not error:
+        reason += f" from {type(root).__name__}"
+    if isinstance(root, OSError) and root.errno is not None:
+        reason += f", errno {root.errno}"
+    return f"({reason})"

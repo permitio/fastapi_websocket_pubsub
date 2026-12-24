@@ -124,3 +124,53 @@ async def test_failed_hook_is_an_error_that_names_the_place(
     assert re.fullmatch(
         r"Broadcaster hook failed \(ValueError\) at tests/test_logging\.py:\d+", message
     )
+
+
+def messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records]
+
+
+async def test_unreachable_broker_is_logged_with_reason_and_next_step(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, "fastapi_ws_rpc.pubsub")
+    bridge = EventBroadcaster(
+        "unreachable://",
+        EventNotifier(),
+        broadcast_type=Unreachable,
+        max_retries=2,
+        backoff_min=0.01,
+    )
+    async with bridge.get_listening_context():
+        await bridge.wait_until_done()
+    failed, retry, failed_again, gave_up = messages(caplog)
+    reason = "(ConnectionError from ConnectionRefusedError, errno 61)"
+    assert failed == failed_again == f"Broadcast connection failed {reason}"
+    assert re.fullmatch(r"Connecting to the broker again in 0\.0s", retry)
+    assert gave_up == (
+        "Broadcast reader gave up after 2 failed attempts. Events of other servers no longer arrive"
+    )
+
+
+async def test_held_broadcast_is_logged_with_the_reason(caplog: pytest.LogCaptureFixture) -> None:
+    bridge = EventBroadcaster("unreachable://", EventNotifier(), broadcast_type=Unreachable)
+    async with bridge.get_sharing_context():
+        await bridge.notifier.notify("books")
+    [message] = messages(caplog)
+    assert message == (
+        "Broadcasting failed (ConnectionError from ConnectionRefusedError, errno 61). "
+        "Holding 1 broadcasts, dropped 0"
+    )
+
+
+async def test_event_that_cannot_be_broadcast_is_an_error_that_names_its_topic(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bridge = EventBroadcaster("memory://", EventNotifier())
+    async with bridge.get_sharing_context():
+        await bridge.notifier.notify("books", object())
+    [record] = caplog.records
+    assert record.levelno == logging.ERROR
+    assert record.getMessage().startswith(
+        "An event on 'books' was not sent to other servers (PydanticSerializationError) at "
+    )

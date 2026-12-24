@@ -11,7 +11,7 @@ from pydantic import BaseModel, ValidationError
 from fastapi_websocket_pubsub.broadcast_outbox import BroadcastOutbox
 from fastapi_websocket_pubsub.callbacks import run_callback
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList
-from fastapi_websocket_pubsub.logger import describe_error, get_logger
+from fastapi_websocket_pubsub.logger import describe_error, describe_outage, get_logger
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterable, Coroutine
@@ -254,7 +254,13 @@ class EventBroadcaster:
 
     async def _broadcast(self, subscription: "Subscription", data: object) -> None:
         note = BroadcastNotification(notifier_id=self._id, topics=[subscription.topic], data=data)
-        await self.send_broadcast(note)
+        try:
+            await run_callback(self.send_broadcast, note)
+        except Exception as exc:  # noqa: BLE001 - an override or a serializer may raise.
+            get_logger("EventBroadcaster").error(
+                f"An event on {subscription.topic!r} was not sent to other servers "
+                f"{describe_error(exc, self.send_broadcast)}"
+            )
 
     async def send_broadcast(self, notification: BroadcastNotification) -> None:
         """Send one local notification to the other servers. Override to filter or observe.
@@ -450,11 +456,16 @@ class EventBroadcaster:
                 attempted.set()
                 if self._max_retries and failures >= self._max_retries:
                     get_logger("EventBroadcaster").error(
-                        f"Broadcast reader gave up after {failures} failed attempts"
+                        f"Broadcast reader gave up after {failures} failed attempts. "
+                        "Events of other servers no longer arrive"
                     )
                     await self._give_up()
                     return
-                await asyncio.sleep(self._backoff(failures))
+                wait = self._backoff(failures)
+                get_logger("EventBroadcaster").info(
+                    f"Connecting to the broker again in {wait:.1f}s"
+                )
+                await asyncio.sleep(wait)
         except asyncio.CancelledError:
             if deliveries:
                 for delivery in deliveries:
@@ -489,14 +500,14 @@ class EventBroadcaster:
                 subscribed_at = loop.time()
                 self._note_subscribed(channel)
                 attempted.set()
-                cause = "connection closed"
+                cause = "(connection closed)"
                 try:
                     # permit-broadcaster 0.2.7 declares an optional iterator but yields events.
                     async for event in cast("AsyncIterable[Event]", subscriber):
                         received = True
                         await self._receive(event.message)
                 except Exception as exc:  # noqa: BLE001 - any backend error ends the session.
-                    cause = type(exc).__name__
+                    cause = describe_outage(exc)
                 finally:
                     # Unsubscribing over a connection that went silent must not block either.
                     limit.reschedule(loop.time() + self._operation_timeout)
@@ -507,10 +518,13 @@ class EventBroadcaster:
                 lasted = loop.time() - subscribed_at
                 held = received or lasted >= max(self._backoff_max, MIN_SESSION_SECONDS)
         except Exception as exc:  # noqa: BLE001 - every failure is a failed attempt.
-            if not subscribed:
-                # Never include the URL, user info or raw driver exception in logs.
+            if subscribed:
+                get_logger("EventBroadcaster").debug(
+                    f"Ending a broadcast subscription failed {describe_outage(exc)}"
+                )
+            else:
                 get_logger("EventBroadcaster").warning(
-                    f"Broadcast connection failed ({type(exc).__name__})"
+                    f"Broadcast connection failed {describe_outage(exc)}"
                 )
         return held
 
@@ -528,7 +542,7 @@ class EventBroadcaster:
             self._recovery = self._spawn(self._recover())
 
     def _note_lost(self, cause: str) -> None:
-        get_logger("EventBroadcaster").warning(f"Broadcast connection lost ({cause}). Reconnecting")
+        get_logger("EventBroadcaster").warning(f"Broadcast connection lost {cause}. Reconnecting")
         self._connected = False
         self._lost_at = asyncio.get_running_loop().time()
         self._gap_count += 1
@@ -566,7 +580,9 @@ class EventBroadcaster:
         try:
             note = BroadcastNotification.model_validate_json(message)
         except ValidationError:
-            get_logger("EventBroadcaster").warning("Discarding an invalid broadcast notification")
+            get_logger("EventBroadcaster").warning(
+                f"Discarding an invalid broadcast notification on channel {self._channel!r}"
+            )
             return
         if note.notifier_id == self._id:
             return

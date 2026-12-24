@@ -332,8 +332,11 @@ async def test_data_that_is_no_json_still_reaches_server_callbacks(
     await notifier.notify("orders", 1)
     assert await peer.received.get() == 1
     assert received == [data, 1]
-    [line] = warnings(caplog)
-    assert "PydanticSerializationError" in line
+    [record] = caplog.records
+    assert record.levelno == logging.ERROR
+    assert record.getMessage() == (
+        "An event on ['orders'] was not sent to peers (PydanticSerializationError)"
+    )
 
 
 async def test_data_nested_too_deep_for_peers_still_reaches_server_callbacks(
