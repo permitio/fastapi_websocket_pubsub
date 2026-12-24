@@ -206,6 +206,42 @@ async def test_nested_contexts_deliver_valid_messages_and_avoid_echo() -> None:
     await bridge.close()
 
 
+@pytest.mark.parametrize("passed", [False, True], ids=["during checks", "after checks"])
+async def test_a_publisher_that_leaves_does_not_split_its_event(
+    app: "FastAPI", uri: str, *, passed: bool
+) -> None:
+    """The event reaches this server and the others, or nobody."""
+    backbone = Backbone()
+    bridge = make_bridge(backbone)
+    endpoint = PubSubEndpoint(broadcaster=bridge)
+    endpoint.register_route(app)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    handled: list[object] = []
+
+    async def check(_topics: list[str], _channel: "RpcChannel") -> None:
+        if not passed:
+            entered.set()
+            await release.wait()
+
+    async def handle(_subscription: "Subscription", data: object) -> None:
+        entered.set()
+        await release.wait()
+        handled.append(data)
+
+    endpoint.notifier.add_channel_restriction(check)
+    await endpoint.subscribe("paid", handle)
+    async with asyncio.timeout(5):
+        async with open_peer(uri) as peer:
+            await peer.send("publish", topics=["paid"], data=1)
+            await entered.wait()
+        # The last client is gone, and the bridge with it.
+        await until(lambda: not backbone.readers)
+        release.set()
+        await until(lambda: not endpoint.methods._publications)
+    assert handled == backbone.sent_data() == ([1] if passed else [])
+
+
 async def test_broadcast_between_two_endpoints(app: "FastAPI", uri: str) -> None:
     destination = EventBroadcaster("memory://", EventNotifier(), channel="shared")
     published: list[str] = []

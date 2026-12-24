@@ -294,10 +294,14 @@ class EventNotifier:
             data: The event data.
             notifier_id: The sender. Its own subscriptions do not get the event.
             channel: The connection of the peer that publishes, for the channel restrictions.
+                Nothing is published when it closed during the checks.
         """
         names = [topics] if isinstance(topics, str) else list(topics)
         if channel is not None:
             await self.restrict(names, channel)
+            if channel.isClosed():
+                # With its last client a bridge leaves too, so other servers would miss the event.
+                return
         # A snapshot: callbacks may subscribe or unsubscribe.
         receivers = [
             subscription for topic in names for subscription in self._receivers(topic, notifier_id)
