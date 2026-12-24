@@ -27,6 +27,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 # Consumers share these packages with their FastAPI application. CI locks exact versions.
+# A lower bound is the oldest version that passes the tests. It rises for a vulnerability only
+# when this package uses the affected code. The application chooses the other updates.
 dependencies = [
     "fastapi>=0.135.0,<1",
     "fastapi-websocket-rpc>=1.0.0,<2",
