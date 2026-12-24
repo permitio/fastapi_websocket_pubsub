@@ -338,23 +338,31 @@ class EventBroadcaster:
                 raise
 
     async def _release_reader(self) -> None:
+        if not self._listen_count:
+            return
+        # Before the wait for the lock, so that a caller cancelled there is counted out too.
+        self._listen_count -= 1
         async with self._listen_lock:
-            if self._listen_count:
-                self._listen_count -= 1
-                await self._stop_idle_reader()
+            await self._stop_idle_reader()
 
     async def _acquire_sharing(self) -> None:
         async with self._share_lock:
             if not self._share_count:
-                await self.notifier.subscribe(self._id, ALL_TOPICS, self._broadcast)
+                try:
+                    await self.notifier.subscribe(self._id, ALL_TOPICS, self._broadcast)
+                except BaseException:
+                    # A subscribe hook failed or was cancelled after the notifier subscribed.
+                    await self.notifier.unsubscribe(self._id)
+                    raise
             self._share_count += 1
 
     async def _release_sharing(self) -> None:
+        if not self._share_count:
+            return
+        self._share_count -= 1
         async with self._share_lock:
-            if self._share_count:
-                self._share_count -= 1
-                if not self._share_count:
-                    await self.notifier.unsubscribe(self._id)
+            if not self._share_count:
+                await self.notifier.unsubscribe(self._id)
 
     def get_context(
         self, *, listen: bool = True, share: bool = True

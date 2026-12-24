@@ -907,6 +907,51 @@ async def test_waiting_for_the_reader_neither_stops_it_nor_is_cancelled_by_it(
         await waiting
 
 
+async def test_listener_cancelled_while_it_leaves_is_counted_out(backbone: Backbone) -> None:
+    release = asyncio.Event()
+    release.set()
+
+    class Slow(FakeConnection):
+        @override
+        async def connect(self) -> None:
+            await release.wait()
+            await super().connect()
+
+    backbone.cut()
+    bridge = make_bridge(backbone, Slow, max_retries=1)
+    await bridge.connect()
+    await bridge.wait_until_done()
+    release.clear()
+    backbone.restore()
+    second = asyncio.create_task(bridge.connect())
+    await asyncio.sleep(0.01)
+    # The second listener is still connecting.
+    leaving = asyncio.create_task(bridge.close())
+    await asyncio.sleep(0.01)
+    leaving.cancel()
+    await asyncio.wait({leaving})
+    release.set()
+    await second
+    assert bridge.is_connected
+    await bridge.close()
+    assert bridge.get_reader_task() is None
+
+
+async def test_failed_subscribe_hook_leaves_nothing_shared(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+
+    async def failing(_subscriber_id: str, _topics: list[str]) -> None:
+        msg = "the hook failed"
+        raise RuntimeError(msg)
+
+    bridge.notifier.register_subscribe_event(failing)
+    with pytest.raises(RuntimeError, match="the hook failed"):
+        await bridge.connect()
+    assert bridge.get_reader_task() is None
+    await publish(bridge, 1)
+    assert backbone.published == []
+
+
 @pytest.mark.parametrize("flapping", [False, True], ids=["unreachable", "sessions end at once"])
 async def test_reader_gives_up_after_max_retries(backbone: Backbone, *, flapping: bool) -> None:
     backbone.flapping = flapping
