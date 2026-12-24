@@ -59,11 +59,11 @@ class EventNotifier:
 
     def gen_subscriber_id(self) -> SubscriberId:
         """Generate a subscriber ID."""
-        return str(gen_uid())
+        return gen_uid()
 
     def gen_subscription_id(self) -> SubscriptionId:
         """Generate an ID for one topic subscription."""
-        return str(gen_uid())
+        return gen_uid()
 
     def add_channel_restriction(self, restriction_callback: ChannelRestriction) -> None:
         """Register a check that can deny a subscription or publication by raising.

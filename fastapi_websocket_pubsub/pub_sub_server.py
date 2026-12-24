@@ -8,7 +8,10 @@ from fastapi_websocket_rpc import RpcChannel, RpcMethodsBase, WebsocketRPCEndpoi
 
 from fastapi_websocket_pubsub.event_broadcaster import EventBroadcaster
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
-from fastapi_websocket_pubsub.websocket_rpc_event_notifier import WebSocketRpcEventNotifier
+from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
+    TRY_AGAIN_LATER,
+    WebSocketRpcEventNotifier,
+)
 
 if TYPE_CHECKING:
     from fastapi import APIRouter, FastAPI
@@ -25,7 +28,6 @@ if TYPE_CHECKING:
 
 ChannelCallback = Callable[[RpcChannel], Awaitable[object]]
 ChannelErrorCallback = Callable[[RpcChannel, Exception], Awaitable[object]]
-TRY_AGAIN_LATER = 1013
 
 
 class PubSubEndpoint:
