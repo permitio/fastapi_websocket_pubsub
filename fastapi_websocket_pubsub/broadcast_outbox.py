@@ -50,6 +50,8 @@ class _Outgoing:
     topics: "TopicList"
     payload: str
     size: int
+    # Its publisher waits no longer than this, on the clock of the event loop.
+    deadline: float
     # Set once it is sent, held or dropped, so its publisher stops waiting.
     settled: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -59,10 +61,11 @@ MAX_TOPICS_LOGGED = 200
 
 
 class BroadcastOutbox:
-    """A FIFO of outgoing broadcasts, sent by one sender at a time.
+    """A FIFO of outgoing broadcasts, sent by one task.
 
     After a transport failure the outbox holds what it could not send, within its limits, and
-    newer broadcasts queue behind. The owner calls `replay`, and a timer retries as well.
+    newer broadcasts queue behind. The owner calls `replay`, and a timer retries as well. The
+    limits also apply to broadcasts that a slow broker keeps waiting for longer than the timeout.
 
     Args:
         channel: Broker channel to publish on.
@@ -97,9 +100,8 @@ class BroadcastOutbox:
         self._holding = False
         self._failures = 0
         self._dropped = 0
-        self._sending = asyncio.Lock()
+        self._sender: asyncio.Task[None] | None = None
         self._timer: asyncio.TimerHandle | None = None
-        self._tasks: set[asyncio.Task[None]] = set()
 
     @property
     def is_holding(self) -> bool:
@@ -114,36 +116,42 @@ class BroadcastOutbox:
             payload: Message for the broker.
             wait: Return once the broadcast is sent, held or dropped, or after the time limit.
         """
-        outgoing = _Outgoing(topics, payload, len(payload.encode()))
+        deadline = asyncio.get_running_loop().time() + self._timeout
+        outgoing = _Outgoing(topics, payload, len(payload.encode()), deadline)
         if self._holding:
             self._hold(outgoing)
             return
         self._append(outgoing)
-        self._start_flush(replay=False)
+        self._drop_overdue()
+        self._start_sender()
         if wait:
             with suppress(TimeoutError):
-                async with asyncio.timeout(self._timeout):
+                async with asyncio.timeout_at(deadline):
                     await outgoing.settled.wait()
 
     async def replay(self) -> None:
         """Send everything that is held, and what is queued behind it, until a failure."""
-        await self._flush(replay=True)
+        # A sender that runs already may be stuck on a connection from before the outage.
+        if self._sender is not None:
+            await asyncio.wait({self._sender})
+        if self._queue:
+            await asyncio.wait({self._start_sender()})
 
-    def _start_flush(self, *, replay: bool) -> None:
+    def _start_sender(self) -> asyncio.Task[None]:
         # A task of its own: a publisher that is cancelled must not stop the others' broadcasts.
-        task = asyncio.create_task(self._flush(replay=replay))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        if self._sender is None or self._sender.done():
+            self._sender = asyncio.create_task(self._send_queue())
+        return self._sender
 
-    async def _flush(self, *, replay: bool) -> None:
-        async with self._sending:
-            if not self._queue or (self._holding and not replay):
-                return
+    async def _send_queue(self) -> None:
+        # Closing a connection takes time, in which more may be queued.
+        while self._queue:
             try:
                 async with self._connect() as connection:
                     await self._drain(connection)
             except Exception as exc:  # noqa: BLE001 - whatever failed, the queue is kept.
                 self._hold_all(exc)
+                return
 
     async def _drain(self, connection: "Broadcast") -> None:
         sent = 0
@@ -165,7 +173,7 @@ class BroadcastOutbox:
                 )
             outgoing.settled.set()
         # No await since the queue was seen empty, so nothing was held behind it meanwhile.
-        if self._holding:
+        if self._holding or self._dropped:
             get_logger("EventBroadcaster").info(
                 f"Sent {sent} held broadcasts, dropped {self._dropped}"
             )
@@ -207,6 +215,20 @@ class BroadcastOutbox:
             )
         self._dropped += dropped
 
+    def _drop_overdue(self) -> None:
+        """Keep a broker that answers, but too slowly, from growing the queue without limit."""
+        now = asyncio.get_running_loop().time()
+        while self._queue[0].deadline <= now and (
+            len(self._queue) > self._max_entries or self._queued_bytes > self._max_bytes
+        ):
+            self._pop_oldest().settled.set()
+            if not self._dropped:
+                get_logger("EventBroadcaster").warning(
+                    "The broker is too slow. Dropping broadcasts that do not fit in the buffer, "
+                    "oldest first"
+                )
+            self._dropped += 1
+
     def _append(self, outgoing: _Outgoing) -> None:
         self._queue.append(outgoing)
         self._queued_bytes += outgoing.size
@@ -232,6 +254,6 @@ class BroadcastOutbox:
 
     def _replay_or_wait(self) -> None:
         if self._may_replay():
-            self._start_flush(replay=True)
+            self._start_sender()
         else:
             self._schedule_replay()

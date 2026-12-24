@@ -192,7 +192,7 @@ remove = bridge.on_reconnect(resync)
 | `is_healthy` | False when clients depend on a reader that gave up. Use it in a health check. |
 | `max_retries`, `backoff_min`, `backoff_max` | Limit the attempts and the waits. The default retries forever. |
 | `operation_timeout`, `settle_seconds` | Limit each broker call, and set the wait before the held events are sent. |
-| `buffer_size`, `buffer_max_bytes` | Limit the held events. Set either to 0 to hold none. |
+| `buffer_size`, `buffer_max_bytes` | Limit the events held in an outage or behind a slow broker. Set either to 0 to hold none. |
 
 A held event can arrive twice when its connection was lost before the broker confirmed it. An
 event that the broker refuses, such as a PostgreSQL payload of 8,000 bytes or more, is dropped

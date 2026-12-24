@@ -81,8 +81,8 @@ class EventBroadcaster:
         operation_timeout: Seconds one connect, subscribe, publish or disconnect may take.
         settle_seconds: Seconds a recovery waits after a reconnect before it sends the held
             broadcasts, so that other servers are subscribed again too.
-        buffer_size: Broadcasts to hold during an outage, dropping the oldest first. 0 turns the
-            buffer off.
+        buffer_size: Broadcasts to hold during an outage, or for longer than `operation_timeout`
+            behind a slow backbone, dropping the oldest first. 0 turns the buffer off.
         buffer_max_bytes: Bytes of serialized broadcasts to hold. 0 turns the buffer off too, it
             does not mean unlimited.
     """

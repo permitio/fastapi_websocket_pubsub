@@ -624,6 +624,33 @@ async def test_burst_larger_than_the_buffer_is_sent_when_the_backbone_works(
     assert backbone.attempts < 50
 
 
+async def test_broadcasts_do_not_pile_up_behind_a_slow_backbone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    backbone = Backbone()
+    slow = True
+
+    class Slow(FakeConnection):
+        @override
+        async def publish(self, channel: str, message: str) -> None:
+            # Within the time limit of one publish, but too slow for all of them.
+            await asyncio.sleep(0.1 if slow else 0)
+            await super().publish(channel, message)
+
+    bridge = make_bridge(backbone, Slow, operation_timeout=0.5, buffer_size=3)
+    async with bridge.get_sharing_context():
+        for start in (0, 20, 40):
+            await asyncio.gather(*(publish(bridge, start + number) for number in range(20)))
+        # One task sends. It does not take one for each broadcast that waits.
+        assert len(asyncio.all_tasks()) < 5
+        slow = False
+        await until(lambda: 59 in backbone.sent_data())
+    sent = [int(str(data)) for data in backbone.sent_data()]
+    assert sent == sorted(sent)
+    assert len(sent) < 45
+    assert caplog.text.count("The broker is too slow") == 1
+
+
 async def test_refused_broadcast_is_dropped_and_not_retried(
     backbone: Backbone, caplog: pytest.LogCaptureFixture
 ) -> None:
