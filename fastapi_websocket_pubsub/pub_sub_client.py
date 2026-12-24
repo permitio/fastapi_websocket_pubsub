@@ -392,7 +392,7 @@ class PubSubClient:
             return_exceptions=True,
         )
         for result in results:
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 get_logger("PubSubClient").warning(
                     f"A topic callback failed ({type(result).__name__})"
                 )

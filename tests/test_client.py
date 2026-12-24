@@ -62,6 +62,26 @@ async def test_topic_and_wildcard_callbacks_do_not_accumulate() -> None:
     assert len(calls) == 5
 
 
+@pytest.mark.parametrize("error", [KeyError, asyncio.CancelledError])
+async def test_a_topic_callback_that_ends_early_is_logged(
+    caplog: pytest.LogCaptureFixture, error: type[BaseException]
+) -> None:
+    called = asyncio.Event()
+
+    async def broken(topic: str, data: object) -> None:
+        raise error(topic, data)
+
+    async def receive(topic: str, data: object) -> None:
+        assert (topic, data) == ("books", "hunter2")
+        called.set()
+
+    client = PubSubClient(["books"], broken)
+    await client.subscribe("books", receive)
+    await client.trigger_topic("books", "hunter2")
+    assert called.is_set()
+    assert [error.__name__ in message for message in warnings(caplog)] == [True]
+
+
 @pytest.mark.parametrize("immediate", [False, True])
 async def test_reconnect_restores_subscriptions(
     app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch, *, immediate: bool
