@@ -104,13 +104,14 @@ class RpcEventServerMethods(RpcMethodsBase):
         return True
 
     async def unsubscribe(self, topics: "TopicList | Topic | None" = None) -> bool:
-        """Unsubscribe only the calling channel, including when it uses a remote ID.
+        """Unsubscribe the calling channel.
 
         Raises:
             RpcRefusedError: The topics are malformed.
         """
         names = parse_topics(topics)
-        await self.event_notifier.unsubscribe(await self._resolve_subscriber_id(), names)
+        subscriber_id = await self._resolve_subscriber_id()
+        await self.event_notifier.unsubscribe(subscriber_id, names, self.channel)
         return True
 
     async def publish(

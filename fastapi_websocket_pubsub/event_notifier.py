@@ -164,11 +164,20 @@ class EventNotifier:
         return subscription
 
     async def unsubscribe(
-        self, subscriber_id: SubscriberId, topics: TopicList | Topic | None = None
+        self,
+        subscriber_id: SubscriberId,
+        topics: TopicList | Topic | None = None,
+        channel: RpcChannel | None = None,
     ) -> None:
         """Remove matching subscriptions, or all for this subscriber if topics is None.
 
         Topics that the subscriber does not hold are skipped.
+
+        Args:
+            subscriber_id: The subscriber that holds the topics.
+            topics: A topic, a list of topics, or None for all topics of the subscriber.
+            channel: Remove only what this connection subscribed, when the request came from a
+                client.
         """
         held = self._topics_held.get(subscriber_id, {})
         if topics is None:
@@ -176,7 +185,7 @@ class EventNotifier:
         else:
             names = [topics] if isinstance(topics, str) else list(topics)
         known = [topic for topic in dict.fromkeys(names) if topic in held]
-        self._release(subscriber_id, known)
+        self._release(subscriber_id, known, channel)
         skipped = len(set(names)) - len(known)
         if skipped:
             get_logger("EventNotifier").debug(

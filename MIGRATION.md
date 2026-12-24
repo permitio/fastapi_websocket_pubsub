@@ -21,6 +21,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
 - `EventNotifier.unsubscribe` skips topics the subscriber does not hold and leaves the caller's
   list unchanged. With no topics given, unsubscribe hooks get the topics that this subscriber
   held, where 1.0.1 passed every topic of the notifier.
+- A client's `unsubscribe` passes its connection to `EventNotifier.unsubscribe` as a third
+  argument, `channel`. A subclass that overrides this method must accept it.
 - `WebSocketRpcEventNotifier`, the default of an endpoint, hands an event to each client
   connection and does not wait for the client. `publish` returns once callbacks of server code
   ended, so it no longer tells that a client got the event. Each client gets events in publish
