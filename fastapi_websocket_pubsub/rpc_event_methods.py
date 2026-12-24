@@ -15,15 +15,17 @@ if TYPE_CHECKING:
         EventNotifier,
         Subscription,
         Topic,
+        TopicLimits,
         TopicList,
     )
     from fastapi_websocket_pubsub.pub_sub_client import PubSubClient
 
 # Publications that one peer may have running at once.
 MAX_PUBLICATIONS = 100
+NOT_TOPICS = "'topics' must be a list of strings"
 
 
-def parse_topics(topics: object) -> "TopicList":
+def parse_topics(topics: object, limits: "TopicLimits | None" = None) -> "TopicList":
     """Return the topics a peer sent, each once, in the order given.
 
     RPC passes arguments as the peer sent them. A subclass that overrides a method reads its
@@ -31,18 +33,28 @@ def parse_topics(topics: object) -> "TopicList":
 
     Args:
         topics: A list of topics, one topic, or None for no topics.
+        limits: The `topic_limits` of the notifier, or None to check only the type.
 
     Raises:
-        RpcRefusedError: The value is anything else.
+        RpcRefusedError: The value is anything else, or past a limit.
     """
     if topics is None:
         return []
-    if isinstance(topics, str):
-        return [topics]
-    if isinstance(topics, list) and all(isinstance(topic, str) for topic in topics):
-        return list(dict.fromkeys(topics))
-    msg = "'topics' must be a list of strings"
-    raise RpcRefusedError(msg)
+    names = [topics] if isinstance(topics, str) else topics
+    if not isinstance(names, list):
+        raise RpcRefusedError(NOT_TOPICS)
+    # First, because it is the only check that costs the same for any number of topics.
+    if limits is not None and limits.max_topics is not None and len(names) > limits.max_topics:
+        msg = f"a call may name at most {limits.max_topics} topics"
+        raise RpcRefusedError(msg)
+    if not all(isinstance(topic, str) for topic in names):
+        raise RpcRefusedError(NOT_TOPICS)
+    if limits is not None and limits.max_length is not None:
+        longest = limits.max_length
+        if any(len(topic) > longest for topic in names):
+            msg = f"a topic may have at most {longest} characters"
+            raise RpcRefusedError(msg)
+    return list(dict.fromkeys(names))
 
 
 class RpcEventServerMethods(RpcMethodsBase):
@@ -90,7 +102,8 @@ class RpcEventServerMethods(RpcMethodsBase):
         """Check permissions and forward notifications to the subscribing peer.
 
         Raises:
-            RpcRefusedError: The topics are malformed or a channel restriction refused them.
+            RpcRefusedError: The topics are malformed or past a limit, or a channel restriction
+                refused them.
         """
 
         async def callback(subscription: "Subscription", data: object) -> None:
@@ -99,7 +112,7 @@ class RpcEventServerMethods(RpcMethodsBase):
             # The notifier limits how long a peer may take.
             await self.channel.call("notify", arguments, timeout=None)
 
-        names = parse_topics(topics)
+        names = parse_topics(topics, self.event_notifier.topic_limits)
         subscriber_id = await self._resolve_subscriber_id()
         await self.event_notifier.subscribe(subscriber_id, names, callback, self.channel)
         return True
@@ -108,9 +121,9 @@ class RpcEventServerMethods(RpcMethodsBase):
         """Unsubscribe the calling channel.
 
         Raises:
-            RpcRefusedError: The topics are malformed.
+            RpcRefusedError: The topics are malformed or past a limit.
         """
-        names = parse_topics(topics)
+        names = parse_topics(topics, self.event_notifier.topic_limits)
         subscriber_id = await self._resolve_subscriber_id()
         await self.event_notifier.unsubscribe(subscriber_id, names, self.channel)
         return True
@@ -137,9 +150,10 @@ class RpcEventServerMethods(RpcMethodsBase):
             notifier_id: Sender to exclude from delivery instead of this peer.
 
         Raises:
-            RpcRefusedError: The topics are malformed or a channel restriction refused them.
+            RpcRefusedError: The topics are malformed or past a limit, or a channel restriction
+                refused them.
         """
-        names = parse_topics(topics)
+        names = parse_topics(topics, self.event_notifier.topic_limits)
         sender = notifier_id if notifier_id is not None else await self._resolve_subscriber_id()
         if not sync:
             await self.event_notifier.restrict(names, self.channel)

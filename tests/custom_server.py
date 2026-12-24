@@ -73,7 +73,7 @@ class Methods(RpcEventServerMethods):
 
     @override
     async def subscribe(self, topics: TopicList | Topic | None = None) -> bool:
-        names = parse_topics(topics)
+        names = parse_topics(topics, self.notifier.topic_limits)
         if self.notifier.count_with(self.subscriber_id, names) > self.max_topics:
             msg = f"a client may hold {self.max_topics} topics"
             raise RpcRefusedError(msg)
@@ -88,7 +88,7 @@ class Methods(RpcEventServerMethods):
         sync: bool = True,
         notifier_id: str | None = None,
     ) -> bool:
-        names = parse_topics(topics)
+        names = parse_topics(topics, self.notifier.topic_limits)
         if self.channel.context["role"] != "source":
             msg = "the token does not allow publishing"
             raise RpcRefusedError(msg)

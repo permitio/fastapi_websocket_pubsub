@@ -13,6 +13,7 @@ from fastapi_websocket_pubsub.event_notifier import (
     Subscription,
     SubscriptionId,
     Topic,
+    TopicLimits,
     TopicList,
 )
 from fastapi_websocket_pubsub.exceptions import (
@@ -54,6 +55,7 @@ __all__ = [
     "SubscriptionId",
     "SubscriptionsRefusedError",
     "Topic",
+    "TopicLimits",
     "TopicList",
     "WebSocketRpcEventNotifier",
     "parse_topics",

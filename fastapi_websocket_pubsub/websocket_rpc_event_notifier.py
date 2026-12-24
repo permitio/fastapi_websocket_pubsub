@@ -16,6 +16,7 @@ from fastapi_websocket_pubsub.event_notifier import (
     EventNotifier,
     SubscriberId,
     Subscription,
+    TopicLimits,
 )
 from fastapi_websocket_pubsub.logger import describe_error, get_logger
 
@@ -108,10 +109,14 @@ class WebSocketRpcEventNotifier(EventNotifier):
 
     Args:
         limits: How far a peer may fall behind. The defaults of DeliveryLimits when None.
+        topic_limits: What a peer may subscribe to and name. The defaults of TopicLimits when
+            None.
     """
 
-    def __init__(self, limits: DeliveryLimits | None = None) -> None:
-        super().__init__()
+    def __init__(
+        self, limits: DeliveryLimits | None = None, *, topic_limits: TopicLimits | None = None
+    ) -> None:
+        super().__init__(topic_limits=topic_limits)
         self.limits = limits or DeliveryLimits()
         self._peers: dict[RpcChannel, _Peer] = {}
         # The event loop keeps only weak references to tasks.

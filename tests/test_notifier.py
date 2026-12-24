@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import tracemalloc
+from collections.abc import Sized
 from typing import Any, cast
 
 import pytest
@@ -306,13 +307,17 @@ async def test_leaving_subscriber_reports_only_its_own_topics() -> None:
 
 async def test_peers_joining_and_leaving_leave_nothing_behind() -> None:
     notifier = EventNotifier()
-    empty = {name: len(value) for name, value in vars(notifier).items()}
+
+    def sizes() -> dict[str, int]:
+        return {k: len(v) for k, v in vars(notifier).items() if isinstance(v, Sized)}
+
+    empty = sizes()
     for number in range(200):
         peer = f"peer-{number}"
         await notifier.subscribe(peer, [peer, "shared"], ignore, rpc_channel())
         await notifier.unsubscribe(peer, [peer] if number % 2 else None)
         await notifier.unsubscribe(peer)
-    assert {name: len(value) for name, value in vars(notifier).items()} == empty
+    assert sizes() == empty
 
 
 async def test_a_peer_with_many_topics_takes_little_memory() -> None:

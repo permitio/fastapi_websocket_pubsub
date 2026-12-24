@@ -1,6 +1,8 @@
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import Context, copy_context
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi_websocket_rpc import RpcChannel, RpcRefusedError
@@ -21,6 +23,29 @@ TopicList = list[Topic]
 EventCallback = Callable[..., Awaitable[object]]
 SubscriptionCallback = Callable[[SubscriberId, TopicList], Awaitable[object]]
 ChannelRestriction = Callable[[TopicList, RpcChannel], Awaitable[object]]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TopicLimits:
+    """How many topics a client may use, and how long they may be. None is no limit.
+
+    A call past a limit is refused, which closes the connection with status 1008. Code of this
+    server is not limited.
+
+    Attributes:
+        max_topics: Topics that one connection may hold, and that one call may name.
+        max_length: Characters of one topic.
+    """
+
+    max_topics: int | None = 50_000
+    max_length: int | None = 4096
+
+    def __post_init__(self) -> None:
+        for name in ("max_topics", "max_length"):
+            limit = getattr(self, name)
+            if limit is not None and limit <= 0:
+                msg = f"{name} must be positive, or None for no limit"
+                raise ValueError(msg)
 
 
 class Subscription(BaseModel):
@@ -52,11 +77,19 @@ _FIELDS_SET = {"id", "subscriber_id", "topic", "callback", "channel"}
 
 
 class EventNotifier:
-    """Maintain local topic subscriptions and dispatch events on the current event loop."""
+    """Maintain local topic subscriptions and dispatch events on the current event loop.
 
-    def __init__(self) -> None:
+    Args:
+        topic_limits: What a client may subscribe to and name. The defaults of TopicLimits when
+            None.
+    """
+
+    def __init__(self, *, topic_limits: TopicLimits | None = None) -> None:
+        self.topic_limits = topic_limits or TopicLimits()
         self._topics: dict[Topic, Subscribers] = {}
         self._topics_held: dict[SubscriberId, dict[Topic, None]] = {}
+        # By connection, not by subscriber ID.
+        self._held_by_channel: Counter[RpcChannel] = Counter()
         self._on_subscribe_events: list[SubscriptionCallback] = []
         self._on_unsubscribe_events: list[SubscriptionCallback] = []
         self._channel_restrictions: list[ChannelRestriction] = []
@@ -128,6 +161,10 @@ class EventNotifier:
         Returns:
             The subscription of each topic, in the order given, held before or new. Empty when
             the channel closed during the checks.
+
+        Raises:
+            RpcRefusedError: A restriction denied the call, or the channel would hold more
+                topics than `topic_limits` allows.
         """
         names = [topics] if isinstance(topics, str) else list(topics)
         if channel is not None:
@@ -135,6 +172,7 @@ class EventNotifier:
             if channel.isClosed():
                 # Its disconnect handlers ran already, so nothing would remove the topics again.
                 return []
+            self._limit_held(subscriber_id, names, channel)
 
         # Mutate the map without yielding. Hooks may subscribe or unsubscribe in turn.
         subscriptions = [
@@ -142,6 +180,25 @@ class EventNotifier:
         ]
         await self.trigger_events(self._on_subscribe_events, subscriber_id, names)
         return subscriptions
+
+    def _limit_held(
+        self, subscriber_id: SubscriberId, topics: TopicList, channel: RpcChannel
+    ) -> None:
+        """Refuse topics that would take the channel past its limit."""
+        limit = self.topic_limits.max_topics
+        held = self._held_by_channel[channel]
+        if limit is None or held + len(topics) <= limit:
+            return
+        added = sum(
+            all(
+                subscription.channel is not channel
+                for subscription in self._topics.get(topic, {}).get(subscriber_id, ())
+            )
+            for topic in set(topics)
+        )
+        if held + added > limit:
+            msg = f"a client may subscribe to at most {limit} topics"
+            raise RpcRefusedError(msg)
 
     def _hold(
         self,
@@ -165,6 +222,8 @@ class EventNotifier:
         )
         object.__setattr__(subscription, "__pydantic_fields_set__", _FIELDS_SET)
         subscriptions.append(subscription)
+        if channel is not None:
+            self._held_by_channel[channel] += 1
         self._topics_held.setdefault(subscriber_id, {})[topic] = None
         return subscription
 
@@ -222,11 +281,15 @@ class EventNotifier:
         released = []
         for topic in topics:
             subscribers = self._topics[topic]
-            if channel is not None:
-                others = [sub for sub in subscribers[subscriber_id] if sub.channel is not channel]
-                if others:
-                    subscribers[subscriber_id] = others
-                    continue
+            others = []
+            for subscription in subscribers[subscriber_id]:
+                if channel is not None and subscription.channel is not channel:
+                    others.append(subscription)
+                elif subscription.channel is not None:
+                    self._count_released(subscription.channel)
+            if others:
+                subscribers[subscriber_id] = others
+                continue
             del subscribers[subscriber_id]
             if not subscribers:
                 del self._topics[topic]
@@ -235,6 +298,11 @@ class EventNotifier:
         if not held:
             self._topics_held.pop(subscriber_id, None)
         return released
+
+    def _count_released(self, channel: RpcChannel) -> None:
+        self._held_by_channel[channel] -= 1
+        if not self._held_by_channel[channel]:
+            del self._held_by_channel[channel]
 
     @staticmethod
     async def trigger_events(

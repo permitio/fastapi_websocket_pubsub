@@ -24,6 +24,7 @@ from fastapi_websocket_pubsub import (
     EventNotifier,
     PubSubEndpoint,
     RpcEventServerMethods,
+    TopicLimits,
     WebSocketRpcEventNotifier,
     parse_topics,
 )
@@ -189,6 +190,100 @@ async def test_a_peer_with_a_topic_and_all_topics_gets_each_event_once(
         assert await peer.event() == ("orders", 2)
         assert await peer.call("ping") == "pong"
         assert peer.events.empty()
+
+
+@pytest.mark.parametrize("method", ["subscribe", "unsubscribe", "publish"])
+@pytest.mark.parametrize(
+    ("topics", "reason"),
+    [
+        (["a", "b", "c"], "a call may name at most 2 topics"),
+        (["a", "12345"], "a topic may have at most 4 characters"),
+        ("12345", "a topic may have at most 4 characters"),
+    ],
+)
+async def test_a_call_past_a_topic_limit_is_refused(
+    app: "FastAPI", uri: str, method: str, topics: object, reason: str
+) -> None:
+    endpoint = PubSubEndpoint(topic_limits=TopicLimits(max_topics=2, max_length=4))
+    endpoint.register_route(app)
+    checked: list[object] = []
+
+    async def check(topics: list[str], _channel: object) -> None:
+        checked.append(topics)
+
+    endpoint.notifier.add_channel_restriction(check)
+    async with open_peer(uri) as peer:
+        await peer.send(method, topics=topics)
+        assert await peer.closed() == (1008, reason)
+    assert checked == []
+
+
+async def test_a_client_holds_topics_up_to_its_limit(app: "FastAPI", uri: str) -> None:
+    endpoint = PubSubEndpoint(topic_limits=TopicLimits(max_topics=3))
+    endpoint.register_route(app)
+
+    async def check(_topics: list[str], _channel: object) -> None:
+        # Calls that are checked at the same time must not pass the limit together.
+        await asyncio.sleep(0.01)
+
+    endpoint.notifier.add_channel_restriction(check)
+    async with open_peer(uri) as peer:
+        assert await peer.call("subscribe", topics=["a", "b"]) is True
+        assert await peer.call("subscribe", topics=["a", "b", "c"]) is True
+        assert await peer.call("unsubscribe", topics=["a", "b"]) is True
+        for topic in ("d", "e", "f"):
+            await peer.send("subscribe", topics=[topic])
+        assert await peer.closed() == (1008, "a client may subscribe to at most 3 topics")
+
+
+async def test_each_connection_has_a_topic_limit_of_its_own(app: "FastAPI", uri: str) -> None:
+    left = asyncio.Event()
+
+    async def on_disconnect(_channel: object) -> None:
+        left.set()
+
+    endpoint = PubSubEndpoint(
+        methods_class=partial(RpcEventServerMethods, rpc_channel_get_remote_id=True),
+        notifier=WebSocketRpcEventNotifier(topic_limits=TopicLimits(max_topics=2)),
+        on_disconnect=[on_disconnect],
+        rpc_channel_get_remote_id=True,
+    )
+    endpoint.register_route(app)
+    async with open_peer(uri, channel_id="shared") as first:
+        async with open_peer(uri, channel_id="shared") as second:
+            for peer in (first, second):
+                assert await peer.call("subscribe", topics=["a", "b"]) is True
+        await left.wait()
+        assert await first.call("unsubscribe", topics=["a"]) is True
+        assert await first.call("subscribe", topics=["c"]) is True
+        await first.send("subscribe", topics=["d"])
+        assert (await first.closed())[0] == 1008
+
+
+async def test_topic_limits_can_be_turned_off(app: "FastAPI", uri: str) -> None:
+    endpoint = PubSubEndpoint(topic_limits=TopicLimits(max_topics=None, max_length=None))
+    endpoint.register_route(app)
+    topics = [*(str(number) for number in range(50_001)), "x" * 5000]
+    async with open_peer(uri) as peer:
+        assert await peer.call("subscribe", topics=topics) is True
+
+
+async def test_code_of_the_server_has_no_topic_limits() -> None:
+    endpoint = PubSubEndpoint(topic_limits=TopicLimits(max_topics=1, max_length=1))
+    events: list[object] = []
+
+    async def observe(_subscription: "Subscription", data: object) -> None:
+        events.append(data)
+
+    await endpoint.subscribe(["orders", "books"], observe)
+    await endpoint.publish(["orders", "books"], 1)
+    assert events == [1, 1]
+
+
+@pytest.mark.parametrize("name", ["max_topics", "max_length"])
+def test_a_topic_limit_must_be_positive(name: str) -> None:
+    with pytest.raises(ValueError, match=name):
+        TopicLimits(**{name: 0})
 
 
 async def test_a_refusal_leaves_other_peers_connected(app: "FastAPI", uri: str) -> None:
@@ -478,6 +573,8 @@ def test_one_thing_cannot_be_configured_twice() -> None:
         PubSubEndpoint(endpoint=rpc, rpc_channel_get_remote_id=True)
     with pytest.raises(ValueError, match="delivery_limits"):
         PubSubEndpoint(notifier=EventNotifier(), delivery_limits=DeliveryLimits())
+    with pytest.raises(ValueError, match="topic_limits"):
+        PubSubEndpoint(notifier=EventNotifier(), topic_limits=TopicLimits())
     configured = WebsocketRPCEndpoint(RpcEventServerMethods(EventNotifier()))
     with pytest.raises(ValueError, match="delivery_limits"):
         PubSubEndpoint(endpoint=configured, delivery_limits=DeliveryLimits())

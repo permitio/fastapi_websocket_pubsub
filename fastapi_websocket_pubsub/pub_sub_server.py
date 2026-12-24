@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         EventNotifier,
         Subscription,
         Topic,
+        TopicLimits,
         TopicList,
     )
     from fastapi_websocket_pubsub.websocket_rpc_event_notifier import DeliveryLimits
@@ -47,6 +48,8 @@ class PubSubEndpoint:
         connection_manager: Accepts and tracks the WebSocket connections.
         delivery_limits: What a slow peer may leave unacknowledged. Configure the limits on the
             notifier instead when passing one.
+        topic_limits: How many topics a client may hold and name, and how long they may be.
+            Configure the limits on the notifier instead when passing one.
         rpc_channel_get_remote_id: Request the peer's ID during RPC connection setup. The methods
             have an option of the same name.
         ignore_broadcaster_disconnected: Keep local clients connected if the reader stops. When
@@ -69,6 +72,7 @@ class PubSubEndpoint:
         on_error: Iterable[ChannelErrorCallback] | None = None,
         connection_manager: "ConnectionManager | None" = None,
         delivery_limits: "DeliveryLimits | None" = None,
+        topic_limits: "TopicLimits | None" = None,
         rpc_channel_get_remote_id: bool = False,
         ignore_broadcaster_disconnected: bool = True,
         endpoint: WebsocketRPCEndpoint | None = None,
@@ -87,11 +91,12 @@ class PubSubEndpoint:
                 msg = "The broadcaster and endpoint must share a notifier"
                 raise ValueError(msg)
             notifier = broadcaster.notifier
-        if delivery_limits is not None:
+        if delivery_limits is not None or topic_limits is not None:
             if notifier is not None or isinstance(self.endpoint.methods, RpcEventServerMethods):
-                msg = "Set delivery_limits on the notifier that is already configured"
+                name = "delivery_limits" if delivery_limits is not None else "topic_limits"
+                msg = f"Set {name} on the notifier that is already configured"
                 raise ValueError(msg)
-            notifier = WebSocketRpcEventNotifier(delivery_limits)
+            notifier = WebSocketRpcEventNotifier(delivery_limits, topic_limits=topic_limits)
         self.methods = self._configure_methods(methods_class, notifier)
         self.notifier = self.methods.event_notifier
         self.broadcaster = (
