@@ -1,6 +1,10 @@
 version = 1
 revision = 5
 requires-python = ">=3.11"
+resolution-markers = [
+    "python_full_version >= '3.15'",
+    "python_full_version < '3.15'",
+]
 
 [options]
 exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
@@ -583,16 +587,17 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "fastapi", specifier = ">=0.168.1,<1" },
+    { name = "fastapi", specifier = ">=0.135.0,<1" },
     { name = "fastapi-websocket-rpc", git = "https://github.com/permitio/fastapi_websocket_rpc?branch=fix%2Fconnection-resilience" },
     { name = "permit-broadcaster", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
     { name = "permit-broadcaster", extras = ["kafka"], marker = "extra == 'kafka'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
     { name = "permit-broadcaster", extras = ["postgres"], marker = "extra == 'postgres'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
     { name = "permit-broadcaster", extras = ["redis"], marker = "extra == 'redis'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
     { name = "permit-broadcaster", extras = ["redis", "postgres", "kafka"], marker = "extra == 'all'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
-    { name = "pydantic", specifier = ">=2.14.4,<3" },
-    { name = "typing-extensions", specifier = ">=4.16.0,<5" },
-    { name = "websockets", specifier = ">=17.4,<18" },
+    { name = "pydantic", marker = "python_full_version < '3.15'", specifier = ">=2.12.0,<3" },
+    { name = "pydantic", marker = "python_full_version >= '3.15'", specifier = ">=2.14.0,<3" },
+    { name = "typing-extensions", specifier = ">=4.15.0,<5" },
+    { name = "websockets", specifier = ">=16.0,<18" },
 ]
 provides-extras = ["redis", "postgres", "kafka", "all"]
 
