@@ -456,3 +456,19 @@ async def test_subclass_observes_every_delivery() -> None:
     await notifier.subscribe("broken", "orders", broken)
     await notifier.notify("orders", 1)
     assert sorted(delivered) == [("direct", "orders", 1), ("wildcard", "orders", 1)]
+
+
+async def test_long_names_from_peers_are_cut_in_logs(caplog: pytest.LogCaptureFixture) -> None:
+    notifier = EventNotifier()
+
+    async def fail(_subscription: Subscription, _data: object) -> None:
+        raise ValueError
+
+    await notifier.subscribe("p" * 10_000, ALL_TOPICS, fail)
+    with caplog.at_level(logging.DEBUG):
+        await notifier.notify("x" * 10_000)
+        await notifier.unsubscribe("p" * 10_000, "missing")
+    messages = [record.getMessage() for record in caplog.records]
+    assert ["ppp" in message for message in messages] == [True, True]
+    assert "xxx" in messages[0]
+    assert max(map(len, messages)) < 500

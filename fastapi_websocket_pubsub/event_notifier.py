@@ -10,6 +10,8 @@ from fastapi_websocket_pubsub.callbacks import run_callback
 from fastapi_websocket_pubsub.logger import describe_error, get_logger
 
 ALL_TOPICS = "__EventNotifier_ALL_TOPICS__"
+# A peer chooses the length of its topics and of its ID.
+MAX_NAME_LOGGED = 200
 SubscriberId = str
 SubscriptionId = str
 Topic = str
@@ -184,7 +186,8 @@ class EventNotifier:
         skipped = len(set(names)) - len(known)
         if skipped:
             get_logger("EventNotifier").debug(
-                f"Subscriber {subscriber_id!r} does not hold {skipped} of the topics"
+                f"Subscriber {subscriber_id[:MAX_NAME_LOGGED]!r} does not hold {skipped} "
+                "of the topics"
             )
         await self.trigger_events(self._on_unsubscribe_events, subscriber_id, names)
 
@@ -264,7 +267,8 @@ class EventNotifier:
             await run_callback(self.deliver, subscription, data)
         except Exception as exc:  # noqa: BLE001 - arbitrary callback errors must be isolated.
             get_logger("EventNotifier").error(
-                f"Subscriber {subscriber_id!r} callback for {topic!r} failed "
+                f"Subscriber {subscriber_id[:MAX_NAME_LOGGED]!r} callback for "
+                f"{topic[:MAX_NAME_LOGGED]!r} failed "
                 f"{describe_error(exc, subscription.callback)}"
             )
 
