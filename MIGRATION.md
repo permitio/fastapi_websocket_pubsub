@@ -123,7 +123,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
   any sequence. `methods_class` accepts a class or a factory that takes the client.
 
 `await client.wait_until_ready()` raises `PubSubClientInvalidStateException` when the client
-stopped because its connection failed. In 1.0.1 it waited forever.
+stopped, because its connection failed or because it was disconnected or cancelled. In 1.0.1 it
+waited forever.
 
 # Migrating from 0.x to 1.0
 

@@ -674,3 +674,65 @@ async def test_waiting_for_a_client_that_failed_raises(app: "FastAPI", uri: str)
     client.start_client(uri)
     assert await client.wait_until_ready()
     await client.disconnect()
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_waiting_for_a_client_that_is_stopped_raises(uri: str, *, cancel: bool) -> None:
+    client = PubSubClient()
+    running = asyncio.create_task(client.run(uri))
+    ready = asyncio.create_task(client.wait_until_ready())
+    await asyncio.sleep(0.05)
+    assert not ready.done()
+    await end(client, running, cancel=cancel)
+    async with asyncio.timeout(SOON):
+        with pytest.raises(PubSubClientInvalidStateException, match="stopped"):
+            await ready
+
+
+async def test_waiting_for_a_client_stopped_before_it_ran_raises(uri: str) -> None:
+    client = PubSubClient()
+    client.start_client(uri)
+    ready = asyncio.create_task(client.wait_until_ready())
+    await client.disconnect()
+    async with asyncio.timeout(SOON):
+        with pytest.raises(PubSubClientInvalidStateException, match="stopped"):
+            await ready
+
+
+async def test_disconnect_waits_for_a_client_run_by_the_application(
+    app: "FastAPI", uri: str
+) -> None:
+    PubSubEndpoint().register_route(app)
+    closed = asyncio.Event()
+
+    async def on_disconnect(_channel: "RpcChannel") -> None:
+        await asyncio.sleep(0.05)
+        closed.set()
+
+    client = PubSubClient(on_disconnect=[on_disconnect])
+    running = asyncio.create_task(client.run(uri))
+    await client.wait_until_ready()
+    await client.disconnect()
+    assert closed.is_set()
+    await running
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_a_client_runs_in_one_event_loop_after_another(*, direct: bool) -> None:
+    client = PubSubClient(retry_config=False)
+
+    async def fail_to_connect() -> None:
+        ready = asyncio.create_task(client.wait_until_ready())
+        await asyncio.sleep(0)
+        # Nothing listens on this port.
+        uri = "ws://127.0.0.1:1/pubsub"
+        if not direct:
+            client.start_client(uri)
+        running = client.run(uri) if direct else client.wait_until_done()
+        with pytest.raises(OSError, match="Connect"):
+            await running
+        with pytest.raises(PubSubClientInvalidStateException, match="failed"):
+            await ready
+
+    asyncio.run(fail_to_connect())
+    asyncio.run(fail_to_connect())
