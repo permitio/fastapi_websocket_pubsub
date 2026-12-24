@@ -257,6 +257,25 @@ async def test_silent_backbone_does_not_hold_up_the_first_listener(backbone: Bac
             await until(lambda: backbone.attempts > 1)
 
 
+async def test_a_silent_backbone_lets_the_first_client_in_before_its_handshake_ends(
+    app: "FastAPI", uri: str
+) -> None:
+    class Silent(FakeConnection):
+        @override
+        async def connect(self) -> None:
+            await asyncio.Event().wait()
+
+    bridge = make_bridge(
+        Backbone(), Silent, notifier=WebSocketRpcEventNotifier(), operation_timeout=10
+    )
+    PubSubEndpoint(broadcaster=bridge).register_route(app)
+    # Its handshake may take 10 seconds, the default of websockets.
+    async with PubSubClient() as client:
+        client.start_client(uri)
+        async with asyncio.timeout(9):
+            await client.wait_until_ready()
+
+
 async def test_first_listener_waits_for_one_time_limit_only(backbone: Backbone) -> None:
     class SilentOnceConnected(FakeConnection):
         @override

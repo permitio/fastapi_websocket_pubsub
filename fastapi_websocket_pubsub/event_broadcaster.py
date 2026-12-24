@@ -24,6 +24,9 @@ Hooks = dict[object, HookCallback]
 # A subscription that carried nothing and was lost sooner than `backoff_max` counts as a failed
 # attempt. This is the least time it takes, for a bridge with a shorter backoff.
 MIN_SESSION_SECONDS = 1.0
+# How long the first listener waits for the backbone. A server accepts a client only after this
+# wait, and clients give up a handshake after 10 seconds. They would never get in.
+FIRST_ATTEMPT_SECONDS = 5.0
 
 
 class BroadcastNotification(BaseModel):
@@ -218,7 +221,7 @@ class EventBroadcaster:
         """Run a callback when the subscription to the backbone is lost.
 
         It also runs when the first attempt to subscribe failed or outlasted
-        `operation_timeout`, because clients are served from then on.
+        `operation_timeout` or 5 seconds, because clients are served from then on.
 
         A connection lost again before the `on_reconnect` hooks started belongs to the same outage
         and does not run it again, so the two come in pairs. `gap_count` counts both. Hooks
@@ -343,8 +346,8 @@ class EventBroadcaster:
         """Acquire a reader and/or outbound subscription, shared across nested callers.
 
         The first listener waits for the first attempt to reach the backbone, at most
-        `operation_timeout`. A failed attempt does not raise: the reader keeps trying in the
-        background.
+        `operation_timeout` and never more than 5 seconds. A failed attempt does not raise: the
+        reader keeps trying in the background.
         """
         if listen:
             await self._acquire_reader()
@@ -436,7 +439,7 @@ class EventBroadcaster:
     async def start_reader_task(self) -> asyncio.Task[None]:
         """Start the reader unless it runs, and give its first attempt time to succeed or fail.
 
-        It returns after `operation_timeout` at the latest, and the attempt goes on.
+        It returns after `operation_timeout` or 5 seconds at the latest, and the attempt goes on.
 
         Raises:
             Exception: What a custom broadcast_type raises for the URL.
@@ -452,7 +455,7 @@ class EventBroadcaster:
         reader = self._subscription_task = self._spawn(self._run_reader(attempted))
         # Connecting, subscribing and closing after a failure may take that long each.
         try:
-            async with asyncio.timeout(self._operation_timeout):
+            async with asyncio.timeout(min(self._operation_timeout, FIRST_ATTEMPT_SECONDS)):
                 await attempted.wait()
         except TimeoutError:
             if self._subscription_task is reader:

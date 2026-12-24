@@ -212,8 +212,8 @@ connected.
   them with one warning. Leaving the bridge waits for them, so do not close it from such a callback.
   It then tries to send what is held, for at most `operation_timeout` seconds more.
 - **An unreachable broker raises no error.** Entering the bridge waits for the first attempt, at
-  most `operation_timeout` seconds, and the bridge keeps trying. The reader task returns after it
-  gave up. Use `is_healthy` in a health check.
+  most `operation_timeout` and never more than 5 seconds, and the bridge keeps trying. The reader
+  task returns after it gave up. Use `is_healthy` in a health check.
 - **Remove your own reconnects** around the bridge. They compete with the ones of the library.
 
 # Migrating from 0.x to 1.0
