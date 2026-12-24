@@ -136,6 +136,36 @@ Register this endpoint on the application as above. The endpoint shares the brid
 For a bridge managed separately, use `async with bridge:` or pair each `await bridge.connect()`
 with `await bridge.close()` in a `finally` block.
 
+### Handle a broker outage
+
+When the broker goes away, clients stay connected and local events still reach them. The bridge
+reconnects with a backoff of up to 30 seconds. It holds the events it could not share, up to
+10,000 messages and 64 MiB, and sends them in order two seconds after the reconnect. Events from
+other servers may still be missed, so bring subscribers up to date in `on_reconnect`.
+
+```python
+async def resync():
+    # With the ID of the bridge, the event reaches this server's clients only.
+    await bridge.notifier.notify("resync", notifier_id=bridge.id)
+
+
+remove = bridge.on_reconnect(resync)
+```
+
+| Name | Use |
+| --- | --- |
+| `on_disconnect`, `on_reconnect`, `on_give_up` | Register an async callback. Each returns a function that removes it. |
+| `is_connected`, `in_gap`, `gap_count` | Whether the bridge is subscribed, lost its subscription, and how often it did. |
+| `is_healthy` | False when clients depend on a reader that gave up. Use it in a health check. |
+| `max_retries`, `backoff_min`, `backoff_max` | Limit the attempts and the waits. The default retries forever. |
+| `operation_timeout`, `settle_seconds` | Limit each broker call, and set the wait before the held events are sent. |
+| `buffer_size`, `buffer_max_bytes` | Limit the held events. Set either to 0 to hold none. |
+
+A held event can arrive twice when its connection was lost before the broker confirmed it. An
+event that the broker refuses, such as a PostgreSQL payload of 8,000 bytes or more, is dropped
+with a warning. To filter or observe shared events, subclass `EventBroadcaster` and override
+`send_broadcast` or `receive_broadcast`.
+
 ### Supply a WebSocket serializer
 
 Configure a [WebSocket RPC][rpc] endpoint first and pass it to `PubSubEndpoint`. This helper

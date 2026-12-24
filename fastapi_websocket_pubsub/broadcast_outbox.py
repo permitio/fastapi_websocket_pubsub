@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
     from broadcaster import Broadcast
 
+    from fastapi_websocket_pubsub.event_notifier import TopicList
+
 logger = get_logger("EventBroadcaster")
 
 # What the drivers and permit-broadcaster raise for a lost connection, besides OSError. The drivers
@@ -48,7 +50,7 @@ def is_transport_error(error: Exception) -> bool:
 
 @dataclass(slots=True)
 class _Outgoing:
-    topic: str
+    topics: "TopicList"
     payload: str
     size: int
     # Set once it is sent, held or dropped, so its publisher stops waiting.
@@ -103,15 +105,15 @@ class BroadcastOutbox:
         """Whether broadcasts wait for a replay after a transport failure."""
         return self._holding
 
-    async def send(self, topic: str, payload: str, *, wait: bool) -> None:
+    async def send(self, topics: "TopicList", payload: str, *, wait: bool) -> None:
         """Send a broadcast after the ones before it, or hold it behind those that are held.
 
         Args:
-            topic: Topic to name in logs.
+            topics: Topics to name in logs.
             payload: Message for the broker.
             wait: Return once the broadcast is sent, held or dropped, or after the time limit.
         """
-        outgoing = _Outgoing(topic, payload, len(payload.encode()))
+        outgoing = _Outgoing(topics, payload, len(payload.encode()))
         if self._holding:
             self._hold(outgoing)
             return
@@ -157,7 +159,7 @@ class BroadcastOutbox:
                     raise
                 logger.warning(
                     "The broker refused a broadcast on %s of %d bytes (%s). Dropped",
-                    outgoing.topic,
+                    outgoing.topics,
                     outgoing.size,
                     type(exc).__name__,
                 )

@@ -145,6 +145,44 @@ class EventBroadcaster:
         # The event loop keeps only weak references to tasks.
         self._tasks: set[asyncio.Task[None]] = set()
 
+    @property
+    def id(self) -> NotifierId:
+        """Identity of this bridge on the channel, used to skip its own broadcasts."""
+        return self._id
+
+    @property
+    def channel(self) -> str:
+        """Broker channel carrying all application topics."""
+        return self._channel
+
+    @property
+    def is_connected(self) -> bool:
+        """Whether the reader is subscribed, so messages from other servers arrive."""
+        return self._reader_is_running() and self._connected
+
+    @property
+    def in_gap(self) -> bool:
+        """Whether the reader lost an established subscription and is trying to get it back.
+
+        False without a reader, before the first connection, and after the reader gave up.
+        `on_reconnect` follows such a gap, unless the reader stops or gives up first.
+        """
+        return self._reader_is_running() and self._gap_open
+
+    @property
+    def gap_count(self) -> int:
+        """How often an established subscription was lost, to tell one gap from the next."""
+        return self._gap_count
+
+    @property
+    def is_healthy(self) -> bool:
+        """Whether every listener has a running reader, for a liveness or readiness check.
+
+        A reader that is reconnecting is healthy. One that gave up is not. A bridge without
+        listeners needs no reader.
+        """
+        return not self._listen_count or self._reader_is_running()
+
     def on_disconnect(self, callback: HookCallback) -> Callable[[], None]:
         """Run a callback when an established subscription to the backbone is lost.
 
@@ -202,14 +240,32 @@ class EventBroadcaster:
 
     async def _broadcast(self, subscription: "Subscription", data: object) -> None:
         note = BroadcastNotification(notifier_id=self._id, topics=[subscription.topic], data=data)
-        # A local publisher does not wait for a backbone that is known to be down.
+        await self.send_broadcast(note)
+
+    async def send_broadcast(self, notification: BroadcastNotification) -> None:
+        """Send one local notification to the other servers. Override to filter or observe.
+
+        Return once it is sent, or held for a replay. Sending never waits longer than
+        `operation_timeout`, and not at all while the reader is reconnecting.
+        """
         await self._outbox.send(
-            subscription.topic, note.model_dump_json(), wait=not self._reader_is_offline()
+            notification.topics,
+            notification.model_dump_json(),
+            wait=not self._reader_is_offline(),
         )
 
+    async def receive_broadcast(self, notification: BroadcastNotification) -> None:
+        """Deliver one notification from another server locally. Override to filter or observe.
+
+        Each call runs in its own task, started in the order of arrival.
+        """
+        await self.notifier.notify(notification.topics, notification.data, notifier_id=self._id)
+
+    def _reader_is_running(self) -> bool:
+        return self._subscription_task is not None and not self._subscription_task.done()
+
     def _reader_is_offline(self) -> bool:
-        reader = self._subscription_task
-        return reader is not None and not reader.done() and not self._connected
+        return self._reader_is_running() and not self._connected
 
     def _may_replay(self) -> bool:
         # A reader that is offline or settling replays after its recovery.
@@ -442,7 +498,7 @@ class EventBroadcaster:
 
     async def _deliver(self, note: BroadcastNotification) -> None:
         try:
-            await self.notifier.notify(note.topics, note.data, notifier_id=self._id)
+            await self.receive_broadcast(note)
         except Exception as exc:  # noqa: BLE001 - the reader outlives a failed delivery.
             logger.warning("Delivering a broadcast failed (%s)", type(exc).__name__)
 

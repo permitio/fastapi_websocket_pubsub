@@ -128,11 +128,15 @@ class FakeConnection:
 
 
 def make_bridge(
-    backbone: Backbone, connection: type[FakeConnection] = FakeConnection, /, **options: Any
+    backbone: Backbone,
+    connection: type[FakeConnection] = FakeConnection,
+    /,
+    bridge_class: type[EventBroadcaster] = EventBroadcaster,
+    **options: Any,
 ) -> EventBroadcaster:
     transport = cast("type[Broadcast]", cast("object", partial(connection, backbone)))
     options = {"backoff_min": 0.01, "backoff_max": 0.02, "settle_seconds": 0} | options
-    return EventBroadcaster(
+    return bridge_class(
         CREDENTIALS_URL, EventNotifier(), channel="orders", broadcast_type=transport, **options
     )
 
@@ -176,7 +180,7 @@ async def test_nested_contexts_deliver_valid_messages_and_avoid_echo() -> None:
             channel = bridge.listening_broadcast_channel
             assert channel is not None
             await channel.publish("orders", "invalid")
-            for identity in [bridge._id, "another-server"]:
+            for identity in [bridge.id, "another-server"]:
                 note = BroadcastNotification(notifier_id=identity, topics=["paid"], data=identity)
                 await channel.publish("orders", note.model_dump_json())
             assert await seen.get() == ("paid", "another-server")
@@ -506,7 +510,7 @@ async def test_publish_only_bridge_retries_on_its_own(backbone: Backbone) -> Non
     ],
 )
 async def test_full_buffer_drops_the_oldest_and_logs_once(
-    limits: dict[str, int], kept: list[int], caplog: pytest.LogCaptureFixture
+    limits: dict[str, Any], kept: list[int], caplog: pytest.LogCaptureFixture
 ) -> None:
     backbone = Backbone()
     # Each of these broadcasts takes 71 bytes.
@@ -552,7 +556,7 @@ async def test_refused_broadcast_is_dropped_and_not_retried(
         await publish(bridge, 2, too_big, 3)
         backbone.restore()
         await until(lambda: backbone.sent_data() == [1, 2, 3])
-    assert caplog.text.count("refused a broadcast on paid") == 2
+    assert caplog.text.count("refused a broadcast on ['paid']") == 2
     assert "secret" not in caplog.text
     assert "private driver detail" not in caplog.text
 
@@ -632,6 +636,82 @@ def test_transport_errors_of_the_drivers(monkeypatch: pytest.MonkeyPatch) -> Non
         RuntimeError(),
     ]:
         assert not is_transport_error(error), error
+
+
+async def test_state_follows_the_subscription(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone, max_retries=30)
+
+    def state() -> tuple[bool, bool, int, bool]:
+        return (bridge.is_connected, bridge.in_gap, bridge.gap_count, bridge.is_healthy)
+
+    assert bridge.channel == "orders"
+    assert bridge.id != make_bridge(backbone).id
+    assert state() == (False, False, 0, True)
+    backbone.cut()
+    async with bridge:
+        assert state() == (False, False, 0, True)
+        backbone.restore()
+        await until(lambda: state() == (True, False, 0, True))
+        backbone.cut()
+        await until(lambda: state() == (False, True, 1, True))
+        backbone.restore()
+        await until(lambda: state() == (True, False, 1, True))
+        backbone.cut()
+        await bridge.wait_until_done()
+        assert state() == (False, False, 2, False)
+    assert state() == (False, False, 2, True)
+
+
+async def test_stopped_reader_is_not_in_a_gap(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+    async with bridge:
+        backbone.cut()
+        await until(lambda: bridge.in_gap)
+    assert not bridge.in_gap
+    async with bridge:
+        assert not bridge.in_gap
+
+
+async def test_subclass_can_observe_and_filter_broadcasts(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Filtering(EventBroadcaster):
+        @override
+        async def send_broadcast(self, notification: BroadcastNotification) -> None:
+            if notification.data != "local":
+                await super().send_broadcast(notification)
+
+        @override
+        async def receive_broadcast(self, notification: BroadcastNotification) -> None:
+            if notification.data == "broken":
+                msg = "private override detail"
+                raise RuntimeError(msg)
+            notification.data = ("seen", notification.data)
+            await super().receive_broadcast(notification)
+
+    bridge = make_bridge(backbone, bridge_class=Filtering)
+    received = await collect(bridge)
+    async with bridge:
+        await publish(bridge, "local", "shared")
+        assert backbone.sent_data() == ["shared"]
+        backbone.send_note("paid", "broken")
+        backbone.send_note("paid", 1)
+        await until(lambda: ("seen", 1) in received)
+    assert received == ["local", "shared", ("seen", 1)]
+    assert "private override detail" not in caplog.text
+
+
+async def test_wire_format_matches_the_released_servers(backbone: Backbone) -> None:
+    """The literals are what 1.0.1 sends. It parses the same bytes from us."""
+    bridge = make_bridge(backbone)
+    received = await collect(bridge)
+    async with bridge:
+        backbone.send('{"notifier_id":"old-server","topics":["paid"],"data":{"id":1,"name":"é"}}')
+        backbone.send('{"notifier_id":"old-server","topics":["paid"],"data":null}')
+        await until(lambda: received == [{"id": 1, "name": "é"}, None])
+        await publish(bridge, {"id": 1, "name": "é"}, None)
+    prefix = f'{{"notifier_id":"{bridge.id}","topics":["paid"],"data":'
+    assert backbone.published == [prefix + '{"id":1,"name":"é"}}', prefix + "null}"]
 
 
 async def test_url_that_can_never_work_is_not_retried() -> None:
