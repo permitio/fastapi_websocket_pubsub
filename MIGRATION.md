@@ -130,6 +130,10 @@ broadcaster, `permit-broadcaster` 0.3. Read
   1.0.1 raised after a refused handshake. To get that error, and the retries of every other
   failure, pass the configuration of the RPC client:
   `PubSubClient(retry_config=WebSocketRpcClient.DEFAULT_RETRY_CONFIG)`.
+- An error in the configuration ends the client at once: a URI that is not a WebSocket URL, an
+  unknown connection option such as `extra_headers`, or a missing extra. `run()` raises the
+  error, and it is the cause of the one from `wait_until_ready()`. Version 1.0.1 tried again
+  forever.
 - The wait between attempts is random, up to 1 second at first, and up to twice as long after
   each failure, 120 seconds at most. A connection that closes within 60 seconds counts as a
   failure. In 1.0.1 the client connected again at once after a close.

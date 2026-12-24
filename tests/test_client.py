@@ -1,21 +1,24 @@
 import asyncio
 import json
 import logging
+import sys
+import traceback
 from contextlib import asynccontextmanager
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 import pytest
 from fastapi_websocket_rpc import (
+    ProxyEnabledWebSocketClientHandler,
     RpcChannelClosedException,
     RpcRefusedError,
     WebSocketRpcClient,
 )
-from tenacity import stop_after_attempt
+from tenacity import stop_after_attempt, wait_none
 from typing_extensions import override
 from websockets.asyncio.server import serve
-from websockets.exceptions import InvalidStatus, WebSocketException
+from websockets.exceptions import InvalidStatus, InvalidURI, WebSocketException
 
 from fastapi_websocket_pubsub import (
     ALL_TOPICS,
@@ -499,13 +502,18 @@ async def closing_server(code: int, reason: str = "") -> "AsyncGenerator[str]":
 
 
 @asynccontextmanager
-async def refusing_server(status: HTTPStatus) -> "AsyncGenerator[tuple[str, list[str]]]":
+async def refusing_server(
+    status: HTTPStatus, location: str | None = None
+) -> "AsyncGenerator[tuple[str, list[str]]]":
     """Refuse every handshake, and list the paths asked for."""
     attempts: list[str] = []
 
     def refuse(connection: "ServerConnection", request: "Request") -> "Response":
         attempts.append(request.path)
-        return connection.respond(status, "")
+        response = connection.respond(status, "")
+        if location is not None:
+            response.headers["Location"] = location
+        return response
 
     async def never_reached(_connection: "ServerConnection") -> None:
         raise AssertionError
@@ -634,11 +642,21 @@ async def test_an_ended_connection_is_logged_with_host_and_port(
     ],
 )
 async def test_a_malformed_url_is_called_the_server(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, uri: str
+    caplog: pytest.LogCaptureFixture, uri: str
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="fastapi_ws_rpc")
+    async with asyncio.timeout(SOON), PubSubClient(server_uri=uri) as client:
+        with pytest.raises(PubSubClientInvalidStateException):
+            await client.wait_until_ready()
+    assert any("InvalidURI" in message for message in warnings(caplog))
+
+
+async def test_a_url_with_an_at_sign_in_its_path(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     waits = Waits(monkeypatch)
     caplog.set_level(logging.DEBUG, logger="fastapi_ws_rpc")
-    async with PubSubClient(server_uri=uri):
+    async with PubSubClient(server_uri="ws://127.0.0.1:1/hunter2@localhost/pubsub"):
         await waits.until(2)
     assert len(warnings(caplog)) >= 2
     assert "Connecting to the server again in 0.0s" in caplog.messages
@@ -662,6 +680,74 @@ async def test_retry_config_of_the_application_is_used() -> None:
         with pytest.raises(InvalidStatus):
             await PubSubClient(retry_config=WebSocketRpcClient.DEFAULT_RETRY_CONFIG).run(uri)
         assert len(attempts) == 4
+
+
+@pytest.mark.parametrize("retry_config", [None, False, {"wait": wait_none()}])
+@pytest.mark.parametrize(
+    ("uri", "options", "expected", "reason"),
+    [
+        (f"http{CREDENTIALS}localhost{QUERY}", {}, InvalidURI, "scheme"),
+        (f"ws{CREDENTIALS}localhost:99999{QUERY}", {}, InvalidURI, "port"),
+        (f"ws{CREDENTIALS}[::1{QUERY}", {}, InvalidURI, "host"),
+        ("ws://127.0.0.1:1", {"extra_headers": {}}, TypeError, "extra_headers"),
+        (
+            "ws://127.0.0.1:1",
+            {"websocket_client_handler_cls": ProxyEnabledWebSocketClientHandler},
+            RuntimeError,
+            "Install",
+        ),
+    ],
+)
+async def test_a_configuration_error_ends_the_client(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    uri: str,
+    options: dict[str, Any],
+    expected: type[Exception],
+    reason: str,
+    retry_config: dict[str, object] | Literal[False] | None,
+) -> None:
+    monkeypatch.setitem(sys.modules, "websocket", None)
+    client = PubSubClient(retry_config=retry_config, **options)
+    client.start_client(uri)
+    async with asyncio.timeout(SOON):
+        with pytest.raises(PubSubClientInvalidStateException) as waiting:
+            await client.wait_until_ready()
+        with pytest.raises(expected, match=reason) as ended:
+            await client.wait_until_done()
+    assert waiting.value.__cause__ is ended.value
+    assert len([message for message in warnings(caplog) if reason in message]) == 1
+    assert "hunter2" not in "".join(traceback.format_exception(ended.value))
+
+
+async def test_a_redirect_to_a_web_page_is_retried(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    waits = Waits(monkeypatch)
+    # Such as the page that a proxy shows during maintenance.
+    page = "https://127.0.0.1:1/?token=hunter2"
+    async with (
+        asyncio.timeout(SOON),
+        refusing_server(HTTPStatus.FOUND, page) as (uri, attempts),
+        PubSubClient(server_uri=uri),
+    ):
+        await waits.until(3)
+        assert len(attempts) >= 3
+    assert all("InvalidURI" in message for message in warnings(caplog))
+
+
+async def test_a_type_error_of_a_connect_callback_is_retried(
+    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    PubSubEndpoint().register_route(app)
+    waits = Waits(monkeypatch)
+
+    async def takes_nothing() -> None:
+        raise AssertionError
+
+    async with PubSubClient(on_connect=[takes_nothing], server_uri=uri):
+        await waits.until(3)
 
 
 async def ignore(topic: str, data: object) -> None:

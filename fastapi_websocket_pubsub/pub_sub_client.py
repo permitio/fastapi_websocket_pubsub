@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from fastapi_websocket_rpc import RpcChannel, WebSocketRpcClient
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from websockets.exceptions import InvalidURI
 
 from fastapi_websocket_pubsub.callbacks import run_callback
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, MAX_NAME_LOGGED
@@ -90,6 +91,28 @@ class _Backoff:
         return random.uniform(MIN_WAIT_SECONDS, longest)  # noqa: S311 - jitter, not cryptography.
 
 
+class _Retry:
+    """Decide whether the RPC client tries again after a failed attempt.
+
+    By default it does not, and the PubSub client does, so that one backoff lasts across
+    connections. The RPC client does not ask after an error in the configuration.
+    """
+
+    def __init__(self, config: Mapping[str, object] | Literal[False] | None) -> None:
+        self._config = config
+        self.asked = False
+
+    # A RetryCallState of Tenacity, which only the RPC client depends on.
+    def __call__(self, attempt: Any) -> bool | Awaitable[bool]:  # noqa: ANN401
+        self.asked = True
+        if self._config is None or self._config is False:
+            return False
+        decide = cast("Callable[[Any], bool | Awaitable[bool]] | None", self._config.get("retry"))
+        if decide is None:
+            return bool(attempt.outcome.failed)
+        return decide(attempt)
+
+
 def _server_name(uri: str) -> str:
     """Name the server in logs without the credentials, path and query of its URL."""
     parts = urlsplit(uri)
@@ -109,7 +132,8 @@ class PubSubClient:
         retry_config: Tenacity options for the attempts to connect, whose last error ends the
             client. False makes one attempt. Either way the client connects again after the
             server closes an open connection. By default every failure is retried, with a
-            random wait that grows up to 120 seconds.
+            random wait that grows up to 120 seconds. An error in the configuration, such as an
+            invalid URI, always ends the client.
         keep_alive: RPC ping interval in seconds, or zero to disable.
         on_connect: Hooks called with the client and channel after subscription.
         on_disconnect: Hooks called with the channel on disconnection.
@@ -177,7 +201,8 @@ class PubSubClient:
 
         Raises:
             PubSubClientInvalidStateException: The client is not started and create_event is
-                False. Its connection failed. Or it was disconnected or cancelled during the wait.
+                False. Its connection failed: the cause is the error that ended it. Or it was
+                disconnected or cancelled during the wait.
         """
         if not create_event and self._run_task is None and not self.is_ready():
             msg = "Start the client before waiting for readiness"
@@ -241,6 +266,8 @@ class PubSubClient:
 
         Raises:
             PubSubClientInvalidStateException: The client is running.
+            InvalidURI: The URI is not a WebSocket URL.
+            TypeError: The client was created with an unknown connection option.
         """
         if self._run_ended is not None:
             raise PubSubClientInvalidStateException(ALREADY_RUNNING)
@@ -274,13 +301,12 @@ class PubSubClient:
 
     async def _reconnect(self, uri: str, *, wait_on_reader: bool) -> None:
         backoff = _Backoff()
-        server = _server_name(uri)
         while True:
+            retry = _Retry(self._retry_config)
             client = WebSocketRpcClient(
                 uri,
                 self._methods,
-                # By default this loop retries, so that its backoff lasts across connections.
-                retry_config=False if self._retry_config is None else self._retry_config,
+                retry_config={**(self._retry_config or {}), "retry": retry},
                 keep_alive=self._keep_alive,
                 on_connect=[self._primary_on_connect],
                 on_disconnect=[
@@ -296,12 +322,14 @@ class PubSubClient:
             try:
                 async with client:
                     connected = True
-                    get_logger("PubSubClient").info(f"Connected to {server}")
+                    get_logger("PubSubClient").info(f"Connected to {_server_name(uri)}")
                     if wait_on_reader:
                         await client.wait_on_reader()
                     else:
                         await self._disconnect_signal.wait()
             except Exception as failure:
+                if not connected and not retry.asked:
+                    raise self._configuration_error(failure) from None
                 gave_up = self._retry_config is not None and not connected
                 if gave_up or self._retry_config is False:
                     self._raise_refusal(client, failure)
@@ -310,8 +338,21 @@ class PubSubClient:
             closed = error is None or isinstance(error, RpcChannelClosedException)
             wait = backoff.next_wait(self._lasted(), self._close_code(client), closed=closed)
             # The RPC client has logged the reason.
-            get_logger("PubSubClient").info(f"Connecting to {server} again in {wait:.1f}s")
+            get_logger("PubSubClient").info(
+                f"Connecting to {_server_name(uri)} again in {wait:.1f}s"
+            )
             await asyncio.sleep(wait)
+
+    @staticmethod
+    def _configuration_error(error: Exception) -> Exception:
+        """Log an error that no other attempt solves, and return it."""
+        if isinstance(error, InvalidURI):
+            # A new error, which stands alone.
+            error = InvalidURI("The URL of the server", error.msg)
+        get_logger("PubSubClient").error(
+            f"The configuration of the client is wrong ({type(error).__name__}): {error}"
+        )
+        return error
 
     def _raise_refusal(self, client: WebSocketRpcClient, failure: Exception) -> None:
         """Raise SubscriptionsRefusedError if the server closed to refuse the topics."""
