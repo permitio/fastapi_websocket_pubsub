@@ -143,6 +143,9 @@ jobs:
           if not tests or any(case.find("skipped") is not None for case in tests):
               raise SystemExit("Expected a nonempty test suite with no skips")
           PY
+      - name: Exchange messages with released packages
+        if: matrix.resolution == 'locked'
+        run: uv run --locked --all-extras pytest -q --no-cov -m wire_compat
       - name: Check changed statements and report public API changes
         if: github.event_name == 'pull_request' && matrix.resolution == 'locked'
         run: |

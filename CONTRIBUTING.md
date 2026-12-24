@@ -32,6 +32,14 @@ uv build --no-sources
 uv run --locked --all-extras prek run --all-files
 ```
 
+After a change to what clients, servers or a broker exchange, also run the tests with released
+packages. They install releases from PyPI in environments of their own and run them as the
+server and as the client.
+
+```sh
+uv run --locked --all-extras pytest -q --no-cov -m wire_compat
+```
+
 The tests report branch coverage. CI also tests the lowest direct and highest compatible
 dependency versions and checks that the built wheel imports in a clean environment.
 To try the examples, run the following commands in separate terminals in order. Wait for
