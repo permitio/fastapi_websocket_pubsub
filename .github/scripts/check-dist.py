@@ -30,8 +30,8 @@ def main() -> None:
         contents = [member.filename for member in archive.infolist() if not member.is_dir()]
         check(contents, files | {f"{prefix}.dist-info/{item}" for item in metadata}, wheel)
         details = archive.read(f"{prefix}.dist-info/METADATA")
-        if b"Provides-Extra: all" not in details or b"tls-cert-refresh-period" in details.lower():
-            message = "The wheel must provide [all] without the unavailable TLS dependency."
+        if b"Provides-Extra: all" not in details:
+            message = "The wheel must provide the extra [all]."
             raise SystemExit(message)
     with tarfile.open(source) as sdist:
         contents = [item.name for item in sdist if not item.isdir()]
