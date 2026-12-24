@@ -14,8 +14,8 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
-from broadcaster._backends import redis as redis_backend
 from broadcaster._backends.postgres import PostgresBackend
+from broadcaster._backends.redis import RedisBackend
 from redis.asyncio import Connection, Redis
 from released_peer import connected, publish
 
@@ -66,6 +66,13 @@ async def use_postgres(name: str) -> AsyncGenerator[Broker]:
 
 @asynccontextmanager
 async def use_redis(name: str) -> AsyncGenerator[Broker]:
+    new_connection = RedisBackend._new_connection
+
+    def new_named_connection(backend: RedisBackend) -> Connection:
+        connection = new_connection(backend)
+        connection.client_name = name
+        return connection
+
     async with Redis.from_url(REDIS_URL, decode_responses=True) as admin:
 
         async def cut() -> int:
@@ -76,7 +83,7 @@ async def use_redis(name: str) -> AsyncGenerator[Broker]:
 
         with pytest.MonkeyPatch.context() as patch:
             # The URL cannot name the connections.
-            patch.setattr(redis_backend, "Connection", partial(Connection, client_name=name))
+            patch.setattr(RedisBackend, "_new_connection", new_named_connection)
             yield Broker(REDIS_URL, name, cut)
 
 
