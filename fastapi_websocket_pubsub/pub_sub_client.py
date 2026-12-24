@@ -296,16 +296,8 @@ class PubSubClient:
         self._rpc_channel = channel
         await self._subscribe_all(channel)
         self._ready_event.set()
-        callbacks = [
-            asyncio.create_task(self._run_callback(callback, self, channel))
-            for callback in self._on_connect
-        ]
-        try:
-            await asyncio.gather(*callbacks)
-        finally:
-            for task in callbacks:
-                task.cancel()
-            await asyncio.gather(*callbacks, return_exceptions=True)
+        callbacks = [partial(self._run_callback, callback) for callback in self._on_connect]
+        await channel.on_handler_event(callbacks, self, channel)
 
     async def _subscribe_all(self, channel: RpcChannel) -> None:
         subscribed: set[str] = set()
