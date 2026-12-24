@@ -221,7 +221,8 @@ event. With `sync=False` the reply comes right after the checks.
 
 ### Add your own rules
 
-`PubSubEndpoint` takes the parts that an application may replace.
+`PubSubEndpoint` takes the parts that an application may replace. The
+[custom server in the tests][custom] uses them together.
 
 | Argument | Use |
 | --- | --- |
@@ -248,6 +249,7 @@ For development, publishing and upgrades, see [Contributing][contributing],
 Report vulnerabilities [privately][security]. This project uses the [MIT license][license].
 
 [refuse]: #refuse-topics
+[custom]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/tests/custom_server.py
 [ci]: https://github.com/permitio/fastapi_websocket_pubsub/actions/workflows/tests.yml
 [pypi-badge]: https://img.shields.io/pypi/v/fastapi-websocket-pubsub
 [pypi]: https://pypi.org/project/fastapi-websocket-pubsub/
