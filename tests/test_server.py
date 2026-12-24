@@ -260,12 +260,22 @@ async def test_each_connection_has_a_topic_limit_of_its_own(app: "FastAPI", uri:
         assert (await first.closed())[0] == 1008
 
 
-async def test_topic_limits_can_be_turned_off(app: "FastAPI", uri: str) -> None:
-    endpoint = PubSubEndpoint(topic_limits=TopicLimits(max_topics=None, max_length=None))
-    endpoint.register_route(app)
-    topics = [*(str(number) for number in range(50_001)), "x" * 5000]
+@pytest.mark.parametrize(
+    ("limits", "topics"),
+    [
+        (TopicLimits(max_topics=None, max_length=4), ["a", "b", "c"]),
+        (TopicLimits(max_topics=2, max_length=None), ["a", "12345"]),
+    ],
+)
+async def test_a_topic_limit_can_be_turned_off(
+    app: "FastAPI", uri: str, limits: TopicLimits, topics: list[str]
+) -> None:
+    """test_a_call_past_a_topic_limit_is_refused makes the same calls with both limits."""
+    PubSubEndpoint(topic_limits=limits).register_route(app)
     async with open_peer(uri) as peer:
         assert await peer.call("subscribe", topics=topics) is True
+        await peer.send("subscribe", topics=["a", "b", "12345"])
+        assert (await peer.closed())[0] == 1008
 
 
 async def test_code_of_the_server_has_no_topic_limits() -> None:
