@@ -8,7 +8,7 @@ import sys
 from contextlib import asynccontextmanager
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 import aiokafka.errors
 import asyncpg
@@ -32,7 +32,7 @@ from fastapi_websocket_pubsub.event_broadcaster import MIN_SESSION_SECONDS, Broa
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import WebSocketRpcEventNotifier
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Callable
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Sequence
 
     from fastapi import FastAPI
     from fastapi_websocket_rpc import RpcChannel
@@ -973,6 +973,229 @@ async def test_burst_larger_than_the_buffer_is_sent_when_the_backbone_works(
         await asyncio.gather(*(publish(bridge, number) for number in range(50)))
     assert backbone.sent_data() == list(range(50))
     assert backbone.attempts < 50
+
+
+class Batching(FakeConnection):
+    """A connection that takes several messages in one round trip, up to a refused one."""
+
+    batches: ClassVar[list[int]]
+    most = 1_000_000
+
+    async def publish_some(self, channel: str, messages: "Sequence[str]") -> int:
+        assert channel == "orders"
+        messages = messages[: self.most]
+        self.batches.append(len(messages))
+        await asyncio.sleep(0)
+        self.backbone.check()
+        for sent, message in enumerate(messages):
+            if len(message) > self.backbone.max_message:
+                if sent:
+                    return sent
+                msg = "private driver detail"
+                raise RuntimeError(msg)
+            self.backbone.published.append(message)
+            self.backbone.send(message)
+        return len(messages)
+
+
+@pytest.fixture
+def batches() -> list[int]:
+    """Count the messages of each call that sent several."""
+    Batching.batches = []
+    return Batching.batches
+
+
+async def publish_at_once(bridge: EventBroadcaster, data: "Iterable[object]") -> None:
+    await asyncio.gather(*(publish(bridge, item) for item in data))
+
+
+async def test_waiting_broadcasts_are_sent_in_one_call(
+    backbone: Backbone, batches: list[int]
+) -> None:
+    bridge = make_bridge(backbone, Batching)
+    async with bridge.get_sharing_context():
+        await publish_at_once(bridge, range(50))
+        assert backbone.sent_data() == list(range(50))
+        assert batches == [50]
+        # One alone does not wait for company.
+        await publish(bridge, 50)
+    assert backbone.sent_data() == list(range(51))
+    assert batches == [50]
+
+
+async def test_one_call_takes_a_limited_number_of_broadcasts(
+    backbone: Backbone, batches: list[int]
+) -> None:
+    backbone.max_message = 10_000_000
+    bridge = make_bridge(backbone, Batching)
+    async with bridge.get_sharing_context():
+        await publish_at_once(bridge, range(1200))
+        assert max(batches) == 500
+        assert backbone.sent_data() == list(range(1200))
+        batches.clear()
+        backbone.published.clear()
+        large = [f"{number}" * size for number, size in enumerate([400_000] * 5 + [3_000_000])]
+        await publish_at_once(bridge, large)
+    assert backbone.sent_data() == large
+    # Two of them fit into 1 MiB. The last one is larger than that and goes alone.
+    assert batches == [2, 2]
+
+
+async def test_refused_broadcast_among_others_is_dropped_alone(
+    backbone: Backbone, batches: list[int], caplog: pytest.LogCaptureFixture
+) -> None:
+    bridge = make_bridge(backbone, Batching)
+    data = [f"{number}" for number in range(300)]
+    data[7] = data[180] = "x" * 9000
+    async with bridge.get_sharing_context():
+        await publish_at_once(bridge, data)
+        # Each publisher went on, also the ones whose broadcast was refused.
+        assert backbone.sent_data() == [item for item in data if len(item) < 9000]
+    assert caplog.text.count("The broker refused a broadcast") == 2
+    assert len(batches) < 30
+
+
+async def test_broadcasts_refused_only_together_all_arrive(
+    backbone: Backbone, batches: list[int], caplog: pytest.LogCaptureFixture
+) -> None:
+    class RefusesMany(Batching):
+        @override
+        async def publish_some(self, channel: str, messages: "Sequence[str]") -> int:
+            if len(messages) > 5:
+                msg = "private driver detail"
+                raise RuntimeError(msg)
+            return await super().publish_some(channel, messages)
+
+    bridge = make_bridge(backbone, RefusesMany)
+    async with bridge.get_sharing_context():
+        await publish_at_once(bridge, range(40))
+    assert backbone.sent_data() == list(range(40))
+    assert batches
+    assert "refused" not in caplog.text
+
+
+async def test_publishers_of_a_call_that_sent_a_part_go_on(
+    backbone: Backbone, batches: list[int]
+) -> None:
+    second = asyncio.Event()
+
+    class Partly(Batching):
+        most = 3
+
+        @override
+        async def publish_some(self, channel: str, messages: "Sequence[str]") -> int:
+            if self.batches:
+                await second.wait()
+            return await super().publish_some(channel, messages)
+
+    bridge = make_bridge(backbone, Partly)
+    async with bridge.get_sharing_context():
+        publishers = [asyncio.create_task(publish(bridge, number)) for number in range(8)]
+        await until(publishers[2].done)
+        await asyncio.sleep(0.01)
+        assert [publisher.done() for publisher in publishers] == [True] * 3 + [False] * 5
+        second.set()
+        await asyncio.gather(*publishers)
+    assert backbone.sent_data() == list(range(8))
+    assert batches == [3, 3, 2]
+
+
+async def test_connection_that_sends_one_per_call_is_offered_few(backbone: Backbone) -> None:
+    offered: list[int] = []
+
+    class OneByOne(FakeConnection):
+        async def publish_some(self, channel: str, messages: "Sequence[str]") -> int:
+            offered.append(len(messages))
+            await self.publish(channel, messages[0])
+            return 1
+
+    bridge = make_bridge(backbone, OneByOne)
+    async with bridge.get_sharing_context():
+        await publish_at_once(bridge, range(400))
+    assert backbone.sent_data() == list(range(400))
+    # The first call offers all of them.
+    assert sum(offered) < 400 * 4
+
+
+@pytest.mark.parametrize("refused", [False, True])
+async def test_rest_of_a_batch_waits_after_a_lost_subscription(
+    backbone: Backbone, batches: list[int], *, refused: bool
+) -> None:
+    answer = asyncio.Event()
+
+    class Slow(Batching):
+        most = 3
+
+        @override
+        async def publish_some(self, channel: str, messages: "Sequence[str]") -> int:
+            await answer.wait()
+            return await super().publish_some(channel, messages)
+
+    bridge = make_bridge(backbone, Slow, settle_seconds=0.5)
+    hooks = Hooks(bridge)
+    data = ["x" * 9000 if refused else "0", *"1234567"]
+    async with bridge:
+        publishers = [asyncio.create_task(publish(bridge, item)) for item in data]
+        await asyncio.sleep(0.02)
+        backbone.drop_readers()
+        await until(lambda: hooks.calls == ["lost"])
+        answer.set()
+        async with asyncio.timeout(0.4):
+            await asyncio.gather(*publishers)
+        assert backbone.sent_data() == ([] if refused else data[:3])
+        await until(lambda: "back" in hooks.calls)
+        assert backbone.sent_data() == [item for item in data if len(item) == 1]
+    assert batches
+
+
+@pytest.mark.usefixtures("batches")
+async def test_batch_whose_answer_is_lost_is_sent_again_in_order(backbone: Backbone) -> None:
+    class LosesTheAnswer(Batching):
+        @override
+        async def publish_some(self, channel: str, messages: "Sequence[str]") -> int:
+            if self.batches:
+                return await super().publish_some(channel, messages)
+            await super().publish_some(channel, messages[:4])
+            msg = "private driver detail"
+            raise ConnectionError(msg)
+
+    bridge = make_bridge(backbone, LosesTheAnswer)
+    async with bridge.get_sharing_context():
+        await publish_at_once(bridge, range(10))
+        await until(lambda: 9 in backbone.sent_data())
+    assert backbone.sent_data() == [*range(4), *range(10)]
+
+
+async def test_batch_that_takes_too_long_gets_smaller(
+    backbone: Backbone, batches: list[int]
+) -> None:
+    class SlowPerMessage(Batching):
+        @override
+        async def publish_some(self, channel: str, messages: "Sequence[str]") -> int:
+            await asyncio.sleep(0.02 * len(messages))
+            return await super().publish_some(channel, messages)
+
+    bridge = make_bridge(backbone, SlowPerMessage, operation_timeout=0.5)
+    async with bridge.get_sharing_context():
+        await publish_at_once(bridge, range(100))
+        await until(lambda: 99 in backbone.sent_data())
+    assert backbone.sent_data() == list(range(100))
+    assert max(batches) < 100
+
+
+async def test_overridden_publish_of_a_broadcast_sees_each_message() -> None:
+    seen: list[object] = []
+
+    class Observing(Broadcast):
+        @override
+        async def publish(self, channel: str, message: Any) -> None:
+            seen.append(BroadcastNotification.model_validate_json(message).data)
+            await super().publish(channel, message)
+
+    bridge = EventBroadcaster("memory://", EventNotifier(), broadcast_type=Observing)
+    async with bridge.get_sharing_context():
+        await publish_at_once(bridge, range(20))
+    assert seen == list(range(20))
 
 
 async def test_broadcasts_do_not_pile_up_behind_a_slow_backbone(

@@ -80,6 +80,9 @@ BURST_FACTOR = 4
 # For a small buffer, or none: a broker that works must still get a burst.
 MIN_BURST_ENTRIES = 1000
 MIN_BURST_BYTES = 4 * 1024 * 1024
+# What one call may take to the broker, unless a single broadcast is larger.
+MAX_BATCH_ENTRIES = 500
+MAX_BATCH_BYTES = 1024 * 1024
 
 
 class BroadcastOutbox:
@@ -126,10 +129,12 @@ class BroadcastOutbox:
         # The last one queued, until the queue is sent.
         self._newest: _Outgoing | None = None
         self._holding = False
-        # Holding at the owner's request: a running sender stops after its current broadcast.
+        # Holding at the owner's request: a running sender stops after its current call.
         self._paused = False
         self._failures = 0
         self._dropped = 0
+        # Follows what a call sends. Halved when one fails, to stay within the timeout.
+        self._batch_entries = MAX_BATCH_ENTRIES
         self._sender: asyncio.Task[None] | None = None
         self._timer: asyncio.TimerHandle | None = None
 
@@ -216,26 +221,47 @@ class BroadcastOutbox:
 
     async def _drain(self, connection: "Broadcast") -> None:
         sent = 0
+        # Not every broadcast_type has it.
+        publish_some = getattr(connection, "publish_some", None)
         while self._queue and not self._paused:
-            outgoing = self._pop_oldest()
+            batch = self._pop_batch(self._batch_entries if publish_some else 1)
             try:
                 async with asyncio.timeout(self._timeout):
-                    await connection.publish(self._channel, outgoing.payload)
-                sent += 1
+                    if publish_some and len(batch) > 1:
+                        payloads = [outgoing.payload for outgoing in batch]
+                        count = await publish_some(self._channel, payloads)
+                    else:
+                        await connection.publish(self._channel, batch[0].payload)
+                        count = 1
             except Exception as exc:  # noqa: BLE001 - what else a driver raises is a refusal.
                 if is_transport_error(exc):
-                    self._queue.appendleft(outgoing)
-                    self._queued_bytes += outgoing.size
+                    self._batch_entries = max(len(batch) // 2, 1)
+                    self._put_back(batch)
                     # Before the connection closes, which takes long when it is silent.
                     self._hold_all(exc)
                     return
+                if len(batch) > 1:
+                    # None was sent. Alone, the first one shows whether it is the reason.
+                    self._batch_entries = 1
+                    self._put_back(batch)
+                    continue
                 get_logger("EventBroadcaster").warning(
                     f"The broker refused a broadcast on "
-                    f"{str(outgoing.topics)[:MAX_TOPICS_LOGGED]} of {outgoing.size} bytes "
+                    f"{str(batch[0].topics)[:MAX_TOPICS_LOGGED]} of {batch[0].size} bytes "
                     f"({type(exc).__name__}). Dropped"
                 )
-            outgoing.finish()
+                batch[0].finish()
+                continue
+            sent += count
+            for outgoing in batch[:count]:
+                outgoing.finish()
+            if count < len(batch):
+                self._put_back(batch[count:])
+                self._batch_entries = count
+            self._batch_entries = min(self._batch_entries * 2, MAX_BATCH_ENTRIES)
         if self._paused:
+            # A part of the last batch may be back in the queue.
+            self._hold_queue()
             return
         # No await since the queue was seen empty, so nothing was held behind it meanwhile.
         if self._holding or self._dropped:
@@ -313,6 +339,20 @@ class BroadcastOutbox:
         self._queue.append(outgoing)
         self._newest = outgoing
         self._queued_bytes += outgoing.size
+
+    def _pop_batch(self, entries: int) -> list[_Outgoing]:
+        batch = [self._pop_oldest()]
+        size = batch[0].size
+        while self._queue and len(batch) < entries:
+            size += self._queue[0].size
+            if size > MAX_BATCH_BYTES:
+                break
+            batch.append(self._pop_oldest())
+        return batch
+
+    def _put_back(self, batch: list[_Outgoing]) -> None:
+        self._queue.extendleft(reversed(batch))
+        self._queued_bytes += sum(outgoing.size for outgoing in batch)
 
     def _pop_oldest(self) -> _Outgoing:
         outgoing = self._queue.popleft()

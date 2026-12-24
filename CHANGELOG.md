@@ -21,6 +21,8 @@ working with this version.
   50,000 topics of 4,096 characters.
 - The broadcaster bridge keeps its reader through an outage, holds broadcasts until the backbone
   is back, and reports gaps through `on_disconnect`, `on_reconnect` and `on_give_up`.
+- The bridge sends the broadcasts that wait in one call where `permit-broadcaster` can, so a burst
+  takes fewer round trips.
 - `PubSubEndpoint.register_route` starts the broadcaster bridge, as `main_loop` does.
 - The client waits longer after each failed attempt, also when the server refuses the handshake
   with status 401 or 403. It stops at once when cancelled, and is ready only once the server
