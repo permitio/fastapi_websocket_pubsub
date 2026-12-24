@@ -621,10 +621,11 @@ dev = [
 [[package]]
 name = "fastapi-websocket-rpc"
 version = "1.0.0"
-source = { git = "https://github.com/permitio/fastapi_websocket_rpc?branch=fix%2Fconnection-resilience#05d4b46615512f3f7f2a00f4748e9dfb24760d8f" }
+source = { git = "https://github.com/permitio/fastapi_websocket_rpc?branch=fix%2Fconnection-resilience#1eb76a26dd417f1bd71c579687a5af319f80eaf8" }
 dependencies = [
     { name = "fastapi" },
     { name = "pydantic" },
+    { name = "starlette" },
     { name = "tenacity" },
     { name = "typing-extensions" },
     { name = "websockets" },
@@ -820,7 +821,10 @@ wheels = [
 [[package]]
 name = "permit-broadcaster"
 version = "0.3.0"
-source = { git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience#4f68d53c350c9a3bf65283f67c67c3750135a490" }
+source = { git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience#dd2508811aec5bfb5107ae121d8176210109425b" }
+dependencies = [
+    { name = "typing-extensions", marker = "python_full_version < '3.12'" },
+]
 
 [package.optional-dependencies]
 kafka = [
