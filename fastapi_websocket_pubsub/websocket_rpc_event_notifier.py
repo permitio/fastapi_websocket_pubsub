@@ -1,7 +1,7 @@
 import asyncio
 from collections import deque
 from collections.abc import Coroutine, Iterable
-from contextvars import Context
+from contextvars import Context, copy_context
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -75,6 +75,8 @@ class _Message(NamedTuple):
     subscription: Subscription
     data: object
     size: int
+    # The context variables of the publisher, for an override of `deliver`.
+    context: Context
 
 
 @dataclass(eq=False, slots=True)
@@ -183,7 +185,8 @@ class WebSocketRpcEventNotifier(EventNotifier):
         for subscription in subscriptions:
             if subscription.channel is not None and not subscription.channel.isClosed():
                 size = MESSAGE_OVERHEAD_BYTES + len(subscription.topic) + len(encoded)
-                self._enqueue(subscription.channel, _Message(subscription, snapshot, size))
+                message = _Message(subscription, snapshot, size, copy_context())
+                self._enqueue(subscription.channel, message)
 
     def _enqueue(self, channel: RpcChannel, message: _Message) -> None:
         loop = asyncio.get_running_loop()
@@ -208,18 +211,23 @@ class WebSocketRpcEventNotifier(EventNotifier):
         peer.messages += 1
         peer.size += message.size
         if len(peer.workers) < MAX_IN_FLIGHT:
-            peer.workers.add(self._spawn(self._send_queued(peer)))
+            self._send_next(peer)
 
-    async def _send_queued(self, peer: _Peer) -> None:
-        """Deliver messages one after the other until the queue is empty."""
+    def _send_next(self, peer: _Peer) -> None:
+        message = peer.queue.popleft()
+        peer.workers.add(self._spawn(self._send_queued(peer, message), message.context))
+
+    async def _send_queued(self, peer: _Peer, message: _Message) -> None:
+        """Deliver a message, then start the delivery of the next one in the queue."""
         worker = asyncio.current_task()
         try:
-            while peer.queue:
-                await self._send(peer, peer.queue.popleft())
+            await self._send(peer, message)
         finally:
             # Not in a done callback: a message queued before it ran would find no worker.
             if worker is not None:
                 peer.workers.discard(worker)
+        if peer.queue:
+            self._send_next(peer)
 
     async def _send(self, peer: _Peer, message: _Message) -> None:
         try:

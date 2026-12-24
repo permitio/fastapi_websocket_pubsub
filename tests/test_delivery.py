@@ -650,6 +650,32 @@ async def test_callback_that_outlives_its_connection_is_ended(
     assert warnings(caplog) == []
 
 
+async def test_queued_delivery_sees_the_context_of_its_publisher() -> None:
+    seen: list[tuple[object, str]] = []
+
+    class Observed(WebSocketRpcEventNotifier):
+        @override
+        async def deliver(self, subscription: Subscription, data: object) -> None:
+            seen.append((data, tenant.get()))
+            await super().deliver(subscription, data)
+
+    async def publish(name: str) -> None:
+        tenant.set(name)
+        await notifier.notify("orders", name)
+
+    notifier = Observed()
+    peer = await join(notifier, reading=False)
+    # Only 32 are sent at once. The others wait until one of those is acknowledged.
+    names = [f"publisher {number}" for number in range(100)]
+    for name in names:
+        await asyncio.create_task(publish(name))
+    peer.reading.set()
+    async with asyncio.timeout(5):
+        for _ in names:
+            await peer.received.get()
+    assert seen == [(name, name) for name in names]
+
+
 async def test_failing_unsubscribe_hook_does_not_keep_a_closed_peer(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
