@@ -143,6 +143,10 @@ connected.
 - **`publish` does not wait for clients.** It returns when the event is queued for each client and
   the callbacks of this server have ended. This also holds for the reply to a client's
   `publish(sync=True)`. If you need to know that a client got an event, let the client answer.
+- **Pause when you publish in bulk.** One burst of more than about 65,000 small events can pass the
+  64 MiB limit below, even for a client that keeps up otherwise. Pause between chunks, for example
+  `await asyncio.sleep(2)` after every 10,000 events, or raise `max_pending_bytes`. The limit is per
+  client, and decoded data can take about five times its JSON size in memory.
 - **A slow client is closed.** After 60 seconds without an acknowledgement, or with more than 64 MiB
   waiting for one, the server closes the client with status 1013 and unsubscribes it. The client
   should connect again and catch up. Change the limits with
