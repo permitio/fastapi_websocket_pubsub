@@ -3,7 +3,7 @@
 See the [PyPI release history][history] for distributions and [the migration guide][migration]
 for changes to Python support and broker dependencies. Dates below are first upload dates.
 
-## 2.0.0
+## 2.0.0 · 2026-12-24
 
 Read [the migration guide][migration] before you update. Clients and servers of 0.3 and 1.0 keep
 working with this version.
@@ -15,7 +15,7 @@ Thanks for the pull requests behind parts of this version: @shaulk ([#63](https:
 @Taiwo-Sh ([#96](https://github.com/permitio/fastapi_websocket_pubsub/issues/96)).
 
 - Requires Python 3.11, FastAPI 0.135, Pydantic 2.12, websockets 17.4,
-  `fastapi-websocket-rpc` 1.0 and `permit-broadcaster` 1.0.
+  `fastapi-websocket-rpc` 0.2 and `permit-broadcaster` 0.3.
 - Each client gets its events on its own, in publish order. A client that falls too far behind is
   closed with status 1013.
 - A subscriber holds each topic once, so an event arrives once.

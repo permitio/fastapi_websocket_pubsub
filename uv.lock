@@ -620,8 +620,8 @@ dev = [
 
 [[package]]
 name = "fastapi-websocket-rpc"
-version = "1.0.0"
-source = { git = "https://github.com/permitio/fastapi_websocket_rpc?branch=fix%2Fconnection-resilience#9b784745bb616afaf7bd235106d8369acefcfabf" }
+version = "0.2.0"
+source = { git = "https://github.com/permitio/fastapi_websocket_rpc?branch=fix%2Fconnection-resilience#e0cb1500c464d8096dddd70a86e2c92cc2764cc6" }
 dependencies = [
     { name = "fastapi" },
     { name = "pydantic" },
@@ -820,8 +820,8 @@ wheels = [
 
 [[package]]
 name = "permit-broadcaster"
-version = "1.0.0"
-source = { git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience#49c3af7e41fd7a90a080e03bffbe08e0dde3c78e" }
+version = "0.3.0"
+source = { git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience#55f026d9c3f93bfa14a6a138ecdf2554f01f42c2" }
 dependencies = [
     { name = "typing-extensions", marker = "python_full_version < '3.12'" },
 ]
