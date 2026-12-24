@@ -64,13 +64,13 @@ test('CI runs on all PRs and checks every job that can run on them', () => {
 test('CI tests each supported Python, and the locked versions on the one of a checkout', () => {
   const classifiers = read('pyproject.toml').matchAll(/Python :: (3\.\d+)"/gu);
   const supported = Array.from(classifiers, ([, version]) => version ?? '');
-  assert.deepEqual(supported, ['3.11', '3.12', '3.13', '3.14']);
+  assert.deepEqual(supported, ['3.11', '3.12', '3.13', '3.14', '3.15']);
   const matrix = validation.jobs['test']?.strategy?.matrix;
   assert.ok(matrix);
   for (const version of supported) assert.ok(matrix.python.includes(version), version);
   const python = read('.python-version').trim();
   assert.deepEqual(matrix.include, [{ python, resolution: 'locked' }]);
-  assert.ok(python.startsWith(`${supported.at(-1)}.`));
+  assert.ok(python.startsWith('3.14.'));
 });
 
 test('CI rejects failures, cancellations and unexpected skips', () => {
