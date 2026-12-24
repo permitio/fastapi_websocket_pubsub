@@ -1,48 +1,35 @@
-name: Build and publish to Pypi
+name: Publish to PyPI
 on:
   release:
-    # job will automatically run after a new "release" is create on github.
     types: [published]
 
+permissions:
+  contents: read
+
 jobs:
-  publish_fastapi_websocket_rpc:
-    runs-on: ubuntu-latest
+  publish:
+    if: github.repository == 'permitio/fastapi_websocket_pubsub'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # PyPI trusts the repository, this workflow filename and this protected environment.
     environment:
       name: pypi
-      url: https://pypi.org/p/permit
+      url: https://pypi.org/project/fastapi-websocket-pubsub/
     permissions:
+      contents: read
       id-token: write
-      contents: write           # 'write' access to repository contents
-      pull-requests: write      # 'write' access to pull requests
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Python setup
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: '3.11.8'
-
-      - name: Bump version and build package
-        run: |
-          # Get version tag and remove 'v' prefix
-          version_tag=${{ github.event.release.tag_name }}
-          version_tag=${version_tag#v}
-
-          # Update version in setup.py
-          sed -i "s/version=\"[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\"/version=\"$version_tag\"/" setup.py
-
-          # Print version for verification
-          echo "Version being published: $version_tag"
-          cat setup.py | grep version=
-
-      - name: Build Python package
-        run: |
-          pip install wheel
-          python setup.py sdist bdist_wheel
-
-      # Publish package distributions to PyPI
-      - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          password: ${{ secrets.PYPI_TOKEN }}
+          version: 0.14.0
+          enable-cache: false
+      - name: Build the source archive, and the wheel from it
+        run: uv build
+      - name: Require the version of the tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test -f "dist/fastapi_websocket_pubsub-$TAG-py3-none-any.whl"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
