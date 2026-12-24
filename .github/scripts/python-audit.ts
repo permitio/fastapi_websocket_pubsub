@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { InputError } from '#ci/slack.ts';
+import { InputError } from '#ci/input-error.ts';
 
 export interface PythonFinding {
   readonly severity: 'unknown';

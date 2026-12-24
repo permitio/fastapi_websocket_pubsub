@@ -263,6 +263,13 @@ test('Trivy distinguishes findings and incomplete scans from clean runs', (conte
       Packages: [{ Name: 'fastapi' }],
     })),
   ];
+  const post = workflow('security').jobs.notify.steps.find((step) => step.with?.['config']);
+  const { parts } = JSON.parse(String(post?.with?.['config'])) as { parts: { targets?: object }[] };
+  assert.deepEqual(
+    parts.find(({ targets }) => targets)?.targets,
+    Object.fromEntries(trees.map(({ Target, Type }) => [Target, Type])),
+    'the Slack message expects other trees than the scan',
+  );
   const run = (results: unknown[], status = '0') => {
     writeFileSync(report, JSON.stringify({ SchemaVersion: 2, Results: results }));
     return spawnSync('bash', ['.github/scripts/trivy.sh', report], {

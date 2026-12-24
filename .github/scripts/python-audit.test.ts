@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parsePython } from '#ci/python-audit.ts';
-import { InputError } from '#ci/slack.ts';
+import { InputError } from '#ci/input-error.ts';
 
 const dependency = { name: 'client', version: '1.0', vulns: [] };
 const clean = { dependencies: [dependency] };

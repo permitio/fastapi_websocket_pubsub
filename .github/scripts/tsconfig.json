@@ -1,6 +1,6 @@
 {
   // The TypeScript Node runs from this directory by stripping its types
-  // (`node .github/scripts/security-slack.ts`). tsc only checks it.
+  // (`node .github/scripts/pnpm-audit.ts`). tsc only checks it.
   "compilerOptions": {
     "target": "es2024",
     "lib": ["es2024"],

@@ -92,98 +92,54 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
+    # A rejected tag may point outside master. This job runs no code of the release.
+    permissions: {}
     steps:
-      # A rejected tag may point outside master. Never give its code the Slack secret.
-      - name: Check out the notification script from master
-        if: ${{ always() }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/heads/master
-          persist-credentials: false
-      - name: Set up Node.js
-        if: ${{ always() }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: package.json
-          package-manager-cache: false
       - name: Post the release outcome
         id: post
         if: ${{ always() }}
-        env:
-          CANDIDATE_RESULT: ${{ needs.candidate.result }}
-          PUBLISH_RESULT: ${{ needs.publish.result }}
-          VERIFY_RESULT: ${{ needs.verify.result }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          RELEASE_NAME: ${{ github.event.release.name }}
-          RELEASE_URL: ${{ github.event.release.html_url }}
-          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
-          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-        run: node .github/scripts/release-slack.ts
-      - name: Post that the run failed
-        if: ${{ always() && steps.post.outcome != 'success' }}
-        shell: bash
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d # v1.0.0
+        with:
+          webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          message: release
+          needs: ${{ toJSON(needs) }}
+          config: |
+            {
+              "name": "fastapi-websocket-pubsub",
+              "registry": "PyPI",
+              "tag-pattern": "v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)",
+              "publish-job": "publish",
+              "jobs": [
+                { "job": "candidate", "title": "Build and test" },
+                {
+                  "job": "publish",
+                  "title": "Publish to PyPI",
+                  "when-failed": "Check [PyPI](https://pypi.org/project/fastapi-websocket-pubsub) before retrying. Upload may have finished."
+                },
+                {
+                  "job": "verify",
+                  "title": "Verify PyPI package",
+                  "when-failed": "Check [PyPI](https://pypi.org/project/fastapi-websocket-pubsub) before retrying. Upload may have finished."
+                }
+              ],
+              "fields": [
+                {
+                  "title": "Package",
+                  "text": "[fastapi-websocket-pubsub {release.version}](https://pypi.org/project/fastapi-websocket-pubsub/{release.version}/)"
+                }
+              ]
+            }
+      # The action did not start. See the last step of security.yml.
+      - name: Post that the message was not posted
+        if: ${{ always() && steps.post.outputs.outcome == '' }}
         env:
           WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
-          TITLE: ':rotating_light: Release notification failed for ${{ github.repository }}'
-          DETAIL: >-
-            The release of ${{ github.repository }} (${{ github.ref_name }})
-            could not post its results. Check the run and PyPI before retrying.
+          TEXT: >-
+            :rotating_light: The release of ${{ github.repository }} could not post its results.
+            Check the run and PyPI before retrying.
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          webhook=""
-          read -r webhook <<<"${WEBHOOK}" || true
-          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
-          if [[ -z ${webhook} ]]; then
-            if [[ ${GITHUB_REPOSITORY} == "permitio/fastapi_websocket_pubsub" &&
-                  ${GITHUB_EVENT_NAME} != pull_request* ]]; then
-              echo "::error title=Slack not configured::${not_set}"
-              exit 1
-            fi
-            echo "::notice title=Slack not configured::${not_set}"
-            exit 0
-          fi
-          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
-            echo "::error title=Slack post failed::Invalid Slack URL in ${SECRET_NAME}."
-            exit 1
-          fi
-          payload="${RUNNER_TEMP}/slack-run-failed.json"
-          detail=${DETAIL}
-          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
-          # kept on one line, and can neither ping, link nor format itself. It is cut after
-          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
-          # character is an emoji, which counts as two.
-          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
-            def inert:
-              gsub("[\t\n\r\u000b\u000c\u0085\u2028\u2029]+"; " ")
-              | gsub("[[:cntrl:]]|\\p{Cf}"; "")
-              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
-              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
-              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
-              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
-            def fit:
-              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
-              else . end;
-            {
-              text: $title,
-              blocks: [
-                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
-                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
-                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
-              ],
-              unfurl_links: false,
-              unfurl_media: false
-            }' >"${payload}"
-          # The webhook reaches curl in a config it reads from a pipe, not on its command
-          # line, which every process on the runner can read. The check above leaves it no
-          # quote or backslash, which the config would read as its own syntax.
-          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
-            --header 'Content-Type: application/json' --data-binary "@${payload}" \
-            --config <(printf 'url = "%s"\n' "${webhook}") >/dev/null; then
-            echo "::error title=Slack post failed::Check ${SECRET_NAME} and webhook access."
-            exit 1
-          fi
-          echo "Posted that the run failed to Slack."
+          jq -n --arg text "$TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null

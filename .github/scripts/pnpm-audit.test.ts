@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { parseAudit } from '#ci/pnpm-audit.ts';
 
 function report(name: string) {
-  return join(import.meta.dirname, 'testdata', 'security-slack', `${name}.json`);
+  return join(import.meta.dirname, 'testdata', 'pnpm-audit', `${name}.json`);
 }
 
 const clean = JSON.parse(readFileSync(report('clean'), 'utf8'));

@@ -44,14 +44,18 @@ curl --fail http://127.0.0.1:8000/trigger
 ```
 
 For workflow changes, check formatting, lint and types, then run the workflow tests.
-Render previews with synthetic inputs to inspect message formatting locally.
-The tests and previews use a simulated webhook. Keep the generated previews out of Git.
 
 ```sh
 pnpm run check
 pnpm run test
-node .github/scripts/slack-previews.ts
 ```
+
+The [`slack-notify`][slack-notify] action words and posts the Slack messages: the release
+outcome, the weekly security scan when it has something to report, and a failed CI run on
+`master`. To change a message, edit the `config` of its step. The action's README lists the keys.
+With `dry-run: true` on the step it posts nothing, sets the message as its output `payload`, and
+fails if the configuration is wrong. The logs of this repository are public, so never print the
+message of the security scan.
 
 ## Send a pull request
 
@@ -98,4 +102,5 @@ done
 
 [issues]: https://github.com/permitio/fastapi_websocket_pubsub/issues
 [uv]: https://docs.astral.sh/uv/
+[slack-notify]: https://github.com/permitio/actions/tree/main/slack-notify
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
