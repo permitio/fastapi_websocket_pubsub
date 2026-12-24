@@ -50,10 +50,11 @@ _enclosing_callbacks: ContextVar[frozenset[object]] = ContextVar(
 
 
 class SubscriptionsRefusedError(PubSubClientException):
-    """The server refused the topics that the client subscribes to while it connects.
+    """The server refused topics, while the client connects or in a later call of subscribe.
 
     A server since 2.0 closes the connection with status 1008, and the error contains its reason.
-    An earlier one replies False. The error ends a client that does not try again.
+    An earlier one replies False, which raises this error only while the client connects. The
+    error ends a client that connects and does not try again.
     """
 
 
@@ -311,9 +312,15 @@ class PubSubClient:
         """Raise SubscriptionsRefusedError if the server closed to refuse the topics."""
         if self._subscribing is None or not isinstance(failure, RpcChannelClosedException):
             return
-        channel = client.channel
-        if channel is self._subscribing and channel.close_code == POLICY_VIOLATION:
-            msg = f"The server refused the subscriptions of the client: {channel.close_reason!r}"
+        if client.channel is self._subscribing:
+            self._raise_if_refused(client.channel, failure)
+
+    @staticmethod
+    def _raise_if_refused(channel: RpcChannel, failure: RpcChannelClosedException) -> None:
+        # A call can end before the channel has the status, but not before its socket has it.
+        if channel.socket.close_code == POLICY_VIOLATION:
+            reason = channel.socket.close_reason
+            msg = f"The server refused the subscriptions of the client: {reason!r}"
             raise SubscriptionsRefusedError(msg) from failure
 
     def _lasted(self) -> float:
@@ -389,15 +396,22 @@ class PubSubClient:
 
         Returns:
             An awaitable for the reply of the server, or for None when there is nothing to ask.
+            It raises SubscriptionsRefusedError when the server closes the connection to refuse
+            the topic, and RpcChannelClosedException when it closes for another reason.
         """
         first = topic not in self._callbacks
         self._callbacks.setdefault(topic, []).append(callback)
         if first and self.is_ready() and self._rpc_channel is not None:
-            return cast(
-                "Awaitable[RpcResponse[bool]]",
-                self._rpc_channel.call("subscribe", {"topics": [topic]}),
-            )
+            return self._subscribe_later(self._rpc_channel, topic)
         return _Completed()
+
+    async def _subscribe_later(self, channel: RpcChannel, topic: "Topic") -> "RpcResponse[bool]":
+        try:
+            answer = await channel.call("subscribe", {"topics": [topic]})
+        except RpcChannelClosedException as failure:
+            self._raise_if_refused(channel, failure)
+            raise
+        return cast("RpcResponse[bool]", answer)
 
     def unsubscribe(self, topic: "Topic") -> "Awaitable[RpcResponse[bool] | None]":
         """Remove a topic with all its callbacks, or every topic for ALL_TOPICS.

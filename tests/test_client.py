@@ -717,6 +717,32 @@ async def test_a_policy_close_after_subscribing_is_not_a_refusal(app: "FastAPI",
         await client.run(uri)
 
 
+@pytest.mark.parametrize(
+    ("refusal", "expected"),
+    [
+        (RpcRefusedError("not yours"), SubscriptionsRefusedError),
+        (KeyError("books"), RpcChannelClosedException),
+    ],
+)
+async def test_a_later_topic_that_is_refused_raises(
+    app: "FastAPI", uri: str, refusal: Exception, expected: type[Exception]
+) -> None:
+    class Methods(RpcEventServerMethods):
+        @override
+        async def subscribe(self, topics: list[str] | str | None = None) -> bool:
+            raise refusal
+
+    PubSubEndpoint(methods_class=Methods).register_route(app)
+    async with PubSubClient(server_uri=uri) as client:
+        await client.wait_until_ready()
+        with pytest.raises(expected) as refused:
+            await client.subscribe("books", ignore)
+    assert type(refused.value) is expected
+    if expected is SubscriptionsRefusedError:
+        assert "not yours" in str(refused.value)
+        assert isinstance(refused.value.__cause__, RpcChannelClosedException)
+
+
 async def test_topics_changed_while_connecting_reach_the_server(app: "FastAPI", uri: str) -> None:
     subscribing = asyncio.Event()
     proceed = asyncio.Event()

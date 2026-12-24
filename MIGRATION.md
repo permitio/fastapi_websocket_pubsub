@@ -133,6 +133,8 @@ broadcaster, `permit-broadcaster` 0.3. Read
   after a wait. In 1.0.1 it reported that it was ready and got no events. With `retry_config=False`
   the client ends with `SubscriptionsRefusedError`, a `PubSubClientException`, whatever the
   release of the server. A server of 2.0 adds its reason.
+- `await client.subscribe(...)` on a client that is ready raises `SubscriptionsRefusedError` too
+  when a server of 2.0 refuses the topic. An earlier server still replies `False`.
 - Callbacks are typed `Callable[..., Awaitable[object]]`: any async function, whatever it returns.
   `on_connect` and `on_disconnect` accept any sequence. `methods_class` accepts a class or a
   factory that takes the client.
