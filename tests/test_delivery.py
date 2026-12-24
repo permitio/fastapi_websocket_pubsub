@@ -553,7 +553,7 @@ async def test_failing_unsubscribe_hook_does_not_keep_a_closed_peer(
         msg = "private detail"
         raise ValueError(msg)
 
-    notifier = WebSocketRpcEventNotifier(DeliveryLimits(max_pending=1))
+    notifier = WebSocketRpcEventNotifier(DeliveryLimits(max_pending=2))
     notifier.register_unsubscribe_event(fail)
     # No endpoint here: the notifier itself unsubscribes the peer after the close.
     channel = RpcChannel(RpcMethodsBase(), Socket())
@@ -562,14 +562,16 @@ async def test_failing_unsubscribe_hook_does_not_keep_a_closed_peer(
         await asyncio.Event().wait()
 
     await notifier.subscribe(channel.id, "orders", hang, channel)
-    await notifier.notify("orders", 1)
+    await notifier.subscribe("alias", "books", hang, channel)
+    await notifier.notify(["orders", "books"], 1)
     await notifier.notify("orders", 2)
     await drain()
     assert channel.isClosed()
     assert notifier.topics_of(channel.id) == frozenset()
-    [_, line] = warnings(caplog)
-    assert "ValueError" in line
-    assert "private detail" not in line
+    assert notifier.topics_of("alias") == frozenset()
+    [_, *lines] = warnings(caplog)
+    assert len(lines) == 2
+    assert all("ValueError" in line and "private detail" not in line for line in lines)
 
 
 async def subscribe_raw(websocket: ClientConnection) -> None:

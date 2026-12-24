@@ -278,11 +278,13 @@ class WebSocketRpcEventNotifier(EventNotifier):
             )
         # The endpoint does this when its connection ends, which a failed close may delay.
         try:
-            for subscriber_id in peer.subscribers:
-                if self.topics_of(subscriber_id):
+            for subscriber_id in filter(self.topics_of, peer.subscribers):
+                try:
                     await self.forget(subscriber_id, peer.channel)
-        except Exception as exc:  # noqa: BLE001 - unsubscribe hooks may raise anything.
-            get_logger("EventNotifier").warning(f"Unsubscribe hook failed ({type(exc).__name__})")
+                except Exception as exc:  # noqa: BLE001 - unsubscribe hooks may raise anything.
+                    get_logger("EventNotifier").warning(
+                        f"Unsubscribe hook failed ({type(exc).__name__})"
+                    )
         finally:
             self._drop_record(peer)
 
