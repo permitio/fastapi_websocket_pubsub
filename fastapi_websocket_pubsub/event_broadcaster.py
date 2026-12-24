@@ -1,5 +1,7 @@
 import asyncio
-from contextlib import suppress
+import random
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Self, cast
 
 from broadcaster import Broadcast, Event
@@ -10,12 +12,16 @@ from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, TopicList
 from fastapi_websocket_pubsub.logger import get_logger
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterable
+    from collections.abc import AsyncGenerator, AsyncIterable, Coroutine
 
     from fastapi_websocket_pubsub.event_notifier import EventNotifier, Subscription
 
 logger = get_logger("EventBroadcaster")
 NotifierId = str
+HookCallback = Callable[[], Awaitable[None]]
+Hooks = dict[object, HookCallback]
+# A subscription that carried nothing and was lost sooner than this counts as a failed attempt.
+MIN_SESSION_SECONDS = 1.0
 
 
 class BroadcastNotification(BaseModel):
@@ -59,12 +65,20 @@ class EventBroadcasterContextManager:
 class EventBroadcaster:
     """Bridge local notifications to another service through a shared channel.
 
+    The reader survives an outage of the backbone, the service behind `broadcast_url`: it
+    reconnects with exponential backoff while local subscribers and clients stay connected.
+
     Args:
         broadcast_url: Backend URL, including the driver scheme.
         notifier: Local notifier shared by this endpoint's subscribers.
         channel: Broker channel carrying all application topics.
         broadcast_type: Alternative broadcast transport implementation.
         is_publish_only: Skip the reader when using the default context.
+        max_retries: Failed attempts in a row before the reader gives up. 0 retries forever.
+        backoff_min: Longest wait after the first failed attempt, in seconds. It doubles with each
+            further failure, and half of each wait is random.
+        backoff_max: Upper bound of that wait, in seconds.
+        operation_timeout: Seconds one connect, subscribe, publish or disconnect may take.
     """
 
     def __init__(
@@ -75,6 +89,10 @@ class EventBroadcaster:
         broadcast_type: type[Broadcast] | None = None,
         *,
         is_publish_only: bool = False,
+        max_retries: int = 0,
+        backoff_min: float = 0.5,
+        backoff_max: float = 30.0,
+        operation_timeout: float = 10.0,
     ) -> None:
         self.notifier = notifier
         self._broadcast_url = broadcast_url
@@ -82,11 +100,52 @@ class EventBroadcaster:
         self._channel = channel
         self._id = str(gen_uid())
         self._is_publish_only = is_publish_only
+        self._max_retries = max_retries
+        self._backoff_min = backoff_min
+        self._backoff_max = backoff_max
+        self._operation_timeout = operation_timeout
         self._listen_count = 0
         self._share_count = 0
-        self._lock = asyncio.Lock()
+        # Two locks, so that a local publish does not wait for a reader that is connecting.
+        self._listen_lock = asyncio.Lock()
+        self._share_lock = asyncio.Lock()
         self._subscription_task: asyncio.Task[None] | None = None
         self.listening_broadcast_channel: Broadcast | None = None
+        self._give_up_hooks: Hooks = {}
+        # The event loop keeps only weak references to tasks.
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def on_give_up(self, callback: HookCallback) -> Callable[[], None]:
+        """Run a callback when `max_retries` attempts in a row failed, before the reader ends.
+
+        Returns:
+            A function that removes the callback.
+        """
+        return self._register(self._give_up_hooks, callback)
+
+    @staticmethod
+    def _register(hooks: Hooks, callback: HookCallback) -> Callable[[], None]:
+        key = object()
+        hooks[key] = callback
+
+        def remove() -> None:
+            hooks.pop(key, None)
+
+        return remove
+
+    @staticmethod
+    async def _run_hooks(hooks: Hooks) -> None:
+        for hook in list(hooks.values()):
+            try:
+                await hook()
+            except Exception as exc:  # noqa: BLE001 - one failing hook must not stop the others.
+                logger.warning("Broadcaster hook failed (%s)", type(exc).__name__)
+
+    def _spawn(self, coroutine: "Coroutine[object, object, None]") -> asyncio.Task[None]:
+        task = asyncio.create_task(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
 
     async def _broadcast(self, subscription: "Subscription", data: object) -> None:
         note = BroadcastNotification(notifier_id=self._id, topics=[subscription.topic], data=data)
@@ -94,33 +153,58 @@ class EventBroadcaster:
             await publisher.publish(self._channel, note.model_dump_json())
 
     async def connect(self, *, listen: bool = True, share: bool = True) -> None:
-        """Acquire a reader and/or outbound subscription, shared across nested callers."""
-        async with self._lock:
-            if listen:
-                await self.start_reader_task()
+        """Acquire a reader and/or outbound subscription, shared across nested callers.
+
+        The first listener waits for the first attempt to reach the backbone. A failed attempt does
+        not raise: the reader keeps trying in the background.
+        """
+        if listen:
+            await self._acquire_reader()
+        if share:
             try:
-                if share and not self._share_count:
-                    await self.notifier.subscribe(self._id, ALL_TOPICS, self._broadcast)
+                await self._acquire_sharing()
             except BaseException:
-                if listen and not self._listen_count:
-                    await self._stop_reader()
+                if listen:
+                    await self._release_reader()
                 raise
-            self._listen_count += int(listen)
-            self._share_count += int(share)
 
     async def close(self, *, listen: bool = True, share: bool = True) -> None:
         """Release a matching acquisition, stopping resources when the last caller leaves."""
-        async with self._lock:
+        try:
+            if share:
+                await self._release_sharing()
+        finally:
+            if listen:
+                await self._release_reader()
+
+    async def _acquire_reader(self) -> None:
+        async with self._listen_lock:
+            self._listen_count += 1
             try:
-                if share and self._share_count:
-                    self._share_count -= 1
-                    if not self._share_count:
-                        await self.notifier.unsubscribe(self._id)
-            finally:
-                if listen and self._listen_count:
-                    self._listen_count -= 1
-                    if not self._listen_count:
-                        await self._stop_reader()
+                await self.start_reader_task()
+            except BaseException:
+                self._listen_count -= 1
+                await self._stop_idle_reader()
+                raise
+
+    async def _release_reader(self) -> None:
+        async with self._listen_lock:
+            if self._listen_count:
+                self._listen_count -= 1
+                await self._stop_idle_reader()
+
+    async def _acquire_sharing(self) -> None:
+        async with self._share_lock:
+            if not self._share_count:
+                await self.notifier.subscribe(self._id, ALL_TOPICS, self._broadcast)
+            self._share_count += 1
+
+    async def _release_sharing(self) -> None:
+        async with self._share_lock:
+            if self._share_count:
+                self._share_count -= 1
+                if not self._share_count:
+                    await self.notifier.unsubscribe(self._id)
 
     def get_context(
         self, *, listen: bool = True, share: bool = True
@@ -144,35 +228,28 @@ class EventBroadcaster:
         await self.close(listen=not self._is_publish_only)
 
     async def start_reader_task(self) -> asyncio.Task[None]:
-        """Connect once and return after the backend has registered our subscription."""
+        """Start the reader unless it runs, and return once its first attempt succeeded or failed.
+
+        Raises:
+            ValueError: No backend supports the URL.
+            ImportError: The driver for the URL is not installed.
+        """
         if self._subscription_task is not None and not self._subscription_task.done():
             return self._subscription_task
-        channel = self._broadcast_type(self._broadcast_url)
-        try:
-            await channel.connect()
-        except Exception as exc:
-            # Never include the URL, user info or raw driver exception in logs.
-            logger.warning("Broadcast connection failed (%s)", type(exc).__name__)
-            raise
-        self.listening_broadcast_channel = channel
-        ready = asyncio.Event()
-        task = asyncio.create_task(self._read(channel, ready))
-        self._subscription_task = task
-        try:
-            await ready.wait()
-            if task.done():
-                await task
-        except BaseException:
-            await self._stop_reader()
-            raise
-        return task
+        # A URL or an installation that can never work fails here instead of being retried.
+        self._broadcast_type(self._broadcast_url)
+        attempted = asyncio.Event()
+        self._subscription_task = asyncio.create_task(self._run_reader(attempted))
+        await attempted.wait()
+        return self._subscription_task
 
-    async def _stop_reader(self) -> None:
+    async def _stop_idle_reader(self) -> None:
+        if self._listen_count:
+            return
         task, self._subscription_task = self._subscription_task, None
         if task is not None:
             task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            await asyncio.wait({task})
 
     def get_reader_task(self) -> asyncio.Task[None] | None:
         """Get the shared reader task, if one was started."""
@@ -183,23 +260,103 @@ class EventBroadcaster:
         if self._subscription_task is not None:
             await asyncio.shield(self._subscription_task)
 
-    async def _read(self, channel: Broadcast, ready: asyncio.Event) -> None:
+    async def _run_reader(self, attempted: asyncio.Event) -> None:
+        """Read until cancelled, or until `max_retries` attempts in a row failed."""
+        deliveries: set[asyncio.Task[None]] = set()
+        failures = 0
         try:
-            async with channel.subscribe(channel=self._channel) as subscriber:
-                ready.set()
-                # permit-broadcaster 0.2.7 declares an optional iterator but yields events.
-                async for event in cast("AsyncIterable[Event]", subscriber):
-                    try:
-                        note = BroadcastNotification.model_validate_json(event.message)
-                    except ValidationError:
-                        logger.warning("Discarding an invalid broadcast notification")
-                        continue
-                    if note.notifier_id != self._id:
-                        await self.notifier.notify(note.topics, note.data, notifier_id=self._id)
-        except Exception as exc:
-            logger.warning("Broadcast reader stopped (%s)", type(exc).__name__)
+            while True:
+                failures = 0 if await self._read_session(attempted, deliveries) else failures + 1
+                attempted.set()
+                if self._max_retries and failures >= self._max_retries:
+                    logger.error("Broadcast reader gave up after %d failed attempts", failures)
+                    await self._run_hooks(self._give_up_hooks)
+                    return
+                await asyncio.sleep(self._backoff(failures))
+        except asyncio.CancelledError:
+            if deliveries:
+                for delivery in deliveries:
+                    delivery.cancel()
+                await asyncio.wait(deliveries)
             raise
         finally:
-            self.listening_broadcast_channel = None
-            ready.set()
-            await channel.disconnect()
+            attempted.set()
+
+    async def _read_session(
+        self, attempted: asyncio.Event, deliveries: set[asyncio.Task[None]]
+    ) -> bool:
+        """Subscribe once and read until the connection ends. Return whether the session held."""
+        loop = asyncio.get_running_loop()
+        subscribed_at: float | None = None
+        received = False
+        try:
+            async with (
+                self._connection() as channel,
+                asyncio.timeout(self._operation_timeout) as limit,
+                channel.subscribe(channel=self._channel) as subscriber,
+            ):
+                limit.reschedule(None)
+                subscribed_at = loop.time()
+                self.listening_broadcast_channel = channel
+                logger.info("Broadcast reader subscribed")
+                attempted.set()
+                cause = "connection closed"
+                try:
+                    # permit-broadcaster 0.2.7 declares an optional iterator but yields events.
+                    async for event in cast("AsyncIterable[Event]", subscriber):
+                        received = True
+                        self._receive(event.message, deliveries)
+                except Exception as exc:  # noqa: BLE001 - any backend error ends the session.
+                    cause = type(exc).__name__
+                finally:
+                    # Unsubscribing over a connection that went silent must not block either.
+                    limit.reschedule(loop.time() + self._operation_timeout)
+                    self.listening_broadcast_channel = None
+                logger.warning("Broadcast connection lost (%s). Reconnecting", cause)
+        except Exception as exc:  # noqa: BLE001 - every failure is a failed attempt.
+            if subscribed_at is None:
+                # Never include the URL, user info or raw driver exception in logs.
+                logger.warning("Broadcast connection failed (%s)", type(exc).__name__)
+        if subscribed_at is None:
+            return False
+        return received or loop.time() - subscribed_at >= max(
+            self._backoff_max, MIN_SESSION_SECONDS
+        )
+
+    def _receive(self, message: str, deliveries: set[asyncio.Task[None]]) -> None:
+        try:
+            note = BroadcastNotification.model_validate_json(message)
+        except ValidationError:
+            logger.warning("Discarding an invalid broadcast notification")
+            return
+        if note.notifier_id != self._id:
+            # Reading goes on while a subscriber handles this one, so a lost connection is noticed.
+            delivery = self._spawn(self._deliver(note))
+            deliveries.add(delivery)
+            delivery.add_done_callback(deliveries.discard)
+
+    async def _deliver(self, note: BroadcastNotification) -> None:
+        try:
+            await self.notifier.notify(note.topics, note.data, notifier_id=self._id)
+        except Exception as exc:  # noqa: BLE001 - the reader outlives a failed delivery.
+            logger.warning("Delivering a broadcast failed (%s)", type(exc).__name__)
+
+    @asynccontextmanager
+    async def _connection(self) -> "AsyncGenerator[Broadcast]":
+        """Open a connection to the backbone, and release it whatever state it is in."""
+        channel = self._broadcast_type(self._broadcast_url)
+        try:
+            async with asyncio.timeout(self._operation_timeout):
+                await channel.connect()
+            yield channel
+        finally:
+            try:
+                async with asyncio.timeout(self._operation_timeout):
+                    await channel.disconnect()
+            except Exception as exc:  # noqa: BLE001 - a dead connection may fail to close.
+                logger.debug("Closing a broadcast connection failed (%s)", type(exc).__name__)
+
+    def _backoff(self, failures: int) -> float:
+        # The cap on the exponent keeps the float finite after days of failures.
+        wait = min(self._backoff_min * 2.0 ** min(max(failures - 1, 0), 32), self._backoff_max)
+        return random.uniform(wait / 2, wait)  # noqa: S311 - jitter, not a secret.

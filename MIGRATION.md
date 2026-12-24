@@ -62,5 +62,16 @@ The current checkout requires Python 3.11 or newer and Pydantic 2. Check
 - A notifier subclass can use `restrict`, `topics_of` and `forget`, and override `deliver` to
   observe or change each delivery. `callback_subscribers` is gone; override `deliver` instead.
 
+### Broadcaster outages
+
+- `EventBroadcaster` keeps its reader through an outage of the broker and reconnects with a
+  backoff. Clients stay connected, also with `ignore_broadcaster_disconnected=False`. Pass
+  `max_retries` to end the reader after that many failed attempts in a row.
+- Entering the bridge no longer raises when the broker is unreachable. It waits for the first
+  attempt, at most `operation_timeout` seconds, and the reader keeps trying. A URL without a
+  backend or a missing driver still raises.
+- `wait_until_done()` and the reader task no longer raise a driver error. They return after the
+  reader gave up.
+
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md

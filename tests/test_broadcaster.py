@@ -1,17 +1,149 @@
 import asyncio
-from typing import TYPE_CHECKING
+from contextlib import asynccontextmanager
+from functools import partial
+from typing import TYPE_CHECKING, Any, Self, cast
 
 import pytest
-from broadcaster import Broadcast
+from broadcaster import Broadcast, Event
 from typing_extensions import override
 
 from fastapi_websocket_pubsub import EventBroadcaster, EventNotifier, PubSubClient, PubSubEndpoint
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable
+
     from fastapi import FastAPI
 
     from fastapi_websocket_pubsub import Subscription
+
+CREDENTIALS_URL = "fake://user:hunter2@backbone"
+
+
+class Backbone:
+    """An in-memory broker that a test can cut and restore."""
+
+    def __init__(self, *, raises: bool = False) -> None:
+        self.raises = raises
+        self.up = True
+        self.attempts = 0
+        self.open_connections = 0
+        self.published: list[str] = []
+        self.readers: list[asyncio.Queue[str | None]] = []
+        self.flapping = False
+
+    def cut(self) -> None:
+        self.up = False
+        self.drop_readers()
+
+    def restore(self) -> None:
+        self.up = True
+
+    def drop_readers(self) -> None:
+        for reader in self.readers:
+            reader.put_nowait(None)
+
+    def send(self, message: str) -> None:
+        for reader in self.readers:
+            reader.put_nowait(message)
+
+    def send_note(self, topic: str, data: object, sender: str = "another-server") -> None:
+        note = BroadcastNotification(notifier_id=sender, topics=[topic], data=data)
+        self.send(note.model_dump_json())
+
+    def check(self) -> None:
+        if not self.up:
+            msg = "private driver detail"
+            raise ConnectionError(msg)
+
+    def sent_data(self) -> list[object]:
+        return [BroadcastNotification.model_validate_json(raw).data for raw in self.published]
+
+
+class FakeConnection:
+    """What the bridge uses of `Broadcast`, on a `Backbone`."""
+
+    def __init__(self, backbone: Backbone, url: str) -> None:
+        assert url == CREDENTIALS_URL
+        self.backbone = backbone
+        self.connected = False
+
+    async def __aenter__(self) -> Self:
+        await self.connect()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.disconnect()
+
+    async def connect(self) -> None:
+        self.backbone.attempts += 1
+        self.backbone.check()
+        self.backbone.open_connections += 1
+        self.connected = True
+
+    async def disconnect(self) -> None:
+        self.backbone.open_connections -= self.connected
+        self.connected = False
+        self.backbone.check()
+
+    async def publish(self, channel: str, message: str) -> None:
+        assert channel == "orders"
+        self.backbone.check()
+        self.backbone.published.append(message)
+        self.backbone.send(message)
+
+    @asynccontextmanager
+    async def subscribe(self, channel: str) -> "AsyncGenerator[AsyncIterator[Event]]":
+        self.backbone.check()
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        self.backbone.readers.append(queue)
+        if self.backbone.flapping:
+            queue.put_nowait(None)
+        try:
+            yield self.events(channel, queue)
+        finally:
+            self.backbone.readers.remove(queue)
+
+    async def events(
+        self, channel: str, queue: asyncio.Queue[str | None]
+    ) -> "AsyncIterator[Event]":
+        while (message := await queue.get()) is not None:
+            yield Event(channel, message)
+        if self.backbone.raises:
+            msg = "private driver detail"
+            raise ConnectionError(msg)
+
+
+def make_bridge(
+    backbone: Backbone, connection: type[FakeConnection] = FakeConnection, **options: Any
+) -> EventBroadcaster:
+    transport = cast("type[Broadcast]", cast("object", partial(connection, backbone)))
+    options = {"backoff_min": 0.01, "backoff_max": 0.02} | options
+    return EventBroadcaster(
+        CREDENTIALS_URL, EventNotifier(), channel="orders", broadcast_type=transport, **options
+    )
+
+
+async def until(condition: "Callable[[], object]") -> None:
+    async with asyncio.timeout(5):
+        while not condition():  # noqa: ASYNC110 - the fake backbone sets no events.
+            await asyncio.sleep(0.001)
+
+
+async def collect(bridge: EventBroadcaster, topic: str = "paid") -> list[object]:
+    received: list[object] = []
+
+    async def receive(_subscription: "Subscription", data: object) -> None:
+        received.append(data)
+
+    await bridge.notifier.subscribe("local", topic, receive)
+    return received
+
+
+@pytest.fixture(params=[False, True], ids=["iteration ends", "iteration raises"])
+def backbone(request: pytest.FixtureRequest) -> Backbone:
+    """Lose a connection as permit-broadcaster 0.2.7 does, and as a raised backend error."""
+    return Backbone(raises=request.param)
 
 
 async def test_nested_contexts_deliver_valid_messages_and_avoid_echo() -> None:
@@ -81,30 +213,205 @@ async def test_broadcast_between_two_endpoints(app: "FastAPI", uri: str) -> None
         PubSubEndpoint(notifier=EventNotifier(), broadcaster=publisher)
 
 
-async def test_failed_connect_can_be_retried_without_logging_driver_message(
-    caplog: pytest.LogCaptureFixture,
+async def test_reader_survives_an_outage(
+    backbone: Backbone, caplog: pytest.LogCaptureFixture
 ) -> None:
-    connected = False
+    bridge = make_bridge(backbone)
+    received = await collect(bridge)
+    async with bridge:
+        reader = bridge.get_reader_task()
+        assert reader is not None
+        backbone.send_note("paid", 1)
+        await until(lambda: received == [1])
+        backbone.cut()
+        attempts = backbone.attempts
+        await until(lambda: backbone.attempts > attempts + 2)
+        async with bridge:
+            assert bridge.get_reader_task() is reader
+        backbone.restore()
+        await until(lambda: backbone.readers)
+        backbone.send_note("paid", 2)
+        await until(lambda: received == [1, 2])
+        assert not reader.done()
+    assert reader.cancelled()
+    assert backbone.open_connections == 0
+    assert "Broadcast connection lost" in caplog.text
+    assert "Broadcast connection failed (ConnectionError)" in caplog.text
+    assert "private driver detail" not in caplog.text
+    assert "hunter2" not in caplog.text
 
-    class Unavailable(Broadcast):
+
+async def test_first_attempt_that_fails_is_retried_in_the_background(backbone: Backbone) -> None:
+    backbone.cut()
+    bridge = make_bridge(backbone)
+    received = await collect(bridge)
+    async with bridge:
+        assert backbone.attempts == 1
+        reader = bridge.get_reader_task()
+        assert reader is not None
+        assert bridge.listening_broadcast_channel is None
+        backbone.restore()
+        await until(lambda: backbone.readers)
+        assert bridge.listening_broadcast_channel is not None
+        backbone.send_note("paid", 1)
+        await until(lambda: received == [1])
+        assert bridge.get_reader_task() is reader
+    assert bridge.get_reader_task() is None
+
+
+async def test_silent_backbone_does_not_hold_up_the_first_listener(backbone: Backbone) -> None:
+    class Silent(FakeConnection):
         @override
         async def connect(self) -> None:
-            if not connected:
-                msg = "private driver detail"
-                raise ConnectionError(msg)
+            self.backbone.attempts += 1
+            await asyncio.Event().wait()
+
+        @override
+        async def disconnect(self) -> None:
+            await asyncio.Event().wait()
+
+    bridge = make_bridge(backbone, Silent, operation_timeout=0.02)
+    async with asyncio.timeout(2):
+        async with bridge:
+            await until(lambda: backbone.attempts > 1)
+
+
+async def test_url_that_can_never_work_is_not_retried() -> None:
+    bridge = EventBroadcaster("unknown://host", EventNotifier())
+    with pytest.raises(ValueError, match="Unsupported backend"):
+        await bridge.connect()
+    assert bridge.get_reader_task() is None
+    await bridge.close()
+
+
+async def test_cancelled_first_listener_leaves_no_reader(backbone: Backbone) -> None:
+    release = asyncio.Event()
+
+    class Slow(FakeConnection):
+        @override
+        async def connect(self) -> None:
+            await release.wait()
             await super().connect()
 
-    bridge = EventBroadcaster("memory://", EventNotifier(), broadcast_type=Unavailable)
-    with pytest.raises(ConnectionError, match="private driver detail"):
-        await bridge.connect()
-    assert "ConnectionError" in caplog.text
-    assert "private driver detail" not in caplog.text
+    bridge = make_bridge(backbone, Slow)
+    listener = asyncio.create_task(bridge.connect())
+    await until(bridge.get_reader_task)
+    # Sharing does not wait for the connecting reader.
+    async with asyncio.timeout(1), bridge.get_sharing_context():
+        pass
+    listener.cancel()
+    await asyncio.wait({listener})
+    assert listener.cancelled()
     assert bridge.get_reader_task() is None
-    connected = True
-    await bridge.connect()
-    assert bridge.get_reader_task() is not None
-    await bridge.close()
-    assert bridge.get_reader_task() is None
+    release.set()
+    async with bridge:
+        assert backbone.readers
+
+
+@pytest.mark.parametrize("flapping", [False, True], ids=["unreachable", "sessions end at once"])
+async def test_reader_gives_up_after_max_retries(backbone: Backbone, *, flapping: bool) -> None:
+    backbone.flapping = flapping
+    backbone.up = flapping
+    bridge = make_bridge(backbone, max_retries=3)
+    gave_up: list[bool] = []
+
+    async def failing() -> None:
+        msg = "private hook detail"
+        raise RuntimeError(msg)
+
+    async def hook() -> None:
+        reader = bridge.get_reader_task()
+        gave_up.append(reader is not None and reader.done())
+
+    async def removed() -> None:
+        pytest.fail("The hook was removed")
+
+    remove = bridge.on_give_up(removed)
+    bridge.on_give_up(failing)
+    bridge.on_give_up(hook)
+    remove()
+    remove()
+    async with bridge:
+        await bridge.wait_until_done()
+        assert backbone.attempts == 3
+        # The hook runs before the reader ends, which may close connections.
+        assert gave_up == [False]
+        # The next listener tries again.
+        backbone.flapping = False
+        backbone.restore()
+        async with bridge:
+            assert backbone.readers
+
+
+async def test_session_that_carried_a_message_resets_the_attempts(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone, max_retries=2)
+    received = await collect(bridge)
+    async with bridge:
+        for number in range(4):
+            await until(lambda: backbone.readers)
+            backbone.send_note("paid", number)
+            await until(lambda number=number: number in received)
+            backbone.drop_readers()
+            await until(lambda: not backbone.readers)
+        await until(lambda: backbone.readers)
+
+
+async def test_slow_or_failing_subscriber_does_not_stop_the_reader(backbone: Backbone) -> None:
+    bridge = make_bridge(backbone)
+    release = asyncio.Event()
+    received: list[object] = []
+
+    async def receive(_subscription: "Subscription", data: object) -> None:
+        if data == "slow":
+            try:
+                await release.wait()
+            finally:
+                received.append("stopped")
+        if data == "bad":
+            msg = "private callback detail"
+            raise RuntimeError(msg)
+        received.append(data)
+
+    await bridge.notifier.subscribe("local", "paid", receive)
+    async with bridge:
+        for data in ["slow", "bad", "good"]:
+            backbone.send_note("paid", data)
+        await until(lambda: received == ["good"])
+        attempts = backbone.attempts
+        backbone.drop_readers()
+        await until(lambda: backbone.attempts > attempts)
+    # Stopping the reader stops the delivery that is still running.
+    assert received == ["good", "stopped"]
+
+
+async def test_clients_stay_connected_during_an_outage(
+    app: "FastAPI", uri: str, backbone: Backbone
+) -> None:
+    bridge = make_bridge(backbone)
+    endpoint = PubSubEndpoint(broadcaster=bridge, ignore_broadcaster_disconnected=False)
+    endpoint.register_route(app)
+    received: asyncio.Queue[object] = asyncio.Queue()
+    disconnects: list[object] = []
+
+    async def receive(topic: str, data: object) -> None:
+        await received.put((topic, data))
+
+    async def on_disconnect(channel: object) -> None:
+        disconnects.append(channel)
+
+    async with PubSubClient(
+        ["paid"], receive, server_uri=uri, on_disconnect=[on_disconnect]
+    ) as client:
+        await client.wait_until_ready()
+        backbone.cut()
+        attempts = backbone.attempts
+        await until(lambda: backbone.attempts > attempts + 1)
+        backbone.restore()
+        await until(lambda: backbone.readers)
+        backbone.send_note("paid", 1)
+        async with asyncio.timeout(5):
+            assert await received.get() == ("paid", 1)
+        assert disconnects == []
 
 
 async def test_publish_only_context_and_url_constructor() -> None:
