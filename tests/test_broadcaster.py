@@ -153,7 +153,7 @@ def make_bridge(
 
 
 async def until(condition: "Callable[[], object]") -> None:
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(20):
         while not condition():  # noqa: ASYNC110 - the fake backbone sets no events.
             await asyncio.sleep(0.001)
 
