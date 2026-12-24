@@ -732,6 +732,31 @@ async def test_waiting_for_a_client_stopped_before_it_ran_raises(uri: str) -> No
             await ready
 
 
+async def test_a_client_that_was_cancelled_runs_again(app: "FastAPI", uri: str) -> None:
+    PubSubEndpoint().register_route(app)
+    client = PubSubClient()
+    for _ in range(2):
+        running = asyncio.create_task(client.run(uri))
+        assert await client.wait_until_ready()
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+
+
+async def test_a_client_runs_once_at_a_time(app: "FastAPI", uri: str) -> None:
+    PubSubEndpoint().register_route(app)
+    client = PubSubClient()
+    running = asyncio.create_task(client.run(uri))
+    await client.wait_until_ready()
+    with pytest.raises(PubSubClientInvalidStateException, match="already running"):
+        client.start_client(uri)
+    with pytest.raises(PubSubClientInvalidStateException, match="already running"):
+        await client.run(uri)
+    assert client.is_ready()
+    await client.disconnect()
+    await running
+
+
 async def test_disconnect_waits_for_a_client_run_by_the_application(
     app: "FastAPI", uri: str
 ) -> None:
