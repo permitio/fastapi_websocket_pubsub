@@ -120,9 +120,9 @@ jobs:
         env:
           RESOLUTION: ${{ matrix.resolution }}
         run: |
-          uv pip compile --quiet --no-sources --all-extras --exclude-newer false \
+          uv pip compile --quiet --all-extras --exclude-newer false \
             --resolution "$RESOLUTION" pyproject.toml -o "$RUNNER_TEMP/requirements.txt"
-          uv pip install --no-sources --all-extras --exclude-newer false --group dev \
+          uv pip install --all-extras --exclude-newer false --group dev \
             -c "$RUNNER_TEMP/requirements.txt" -r pyproject.toml
       - name: Require tests to pass without skips
         run: |
@@ -170,7 +170,9 @@ jobs:
         run: |
           uv venv
           wheel=(dist/*.whl)
-          uv pip install --no-sources --exclude-newer false "${wheel[0]}[all]"
+          uv pip install --no-sources --exclude-newer false "${wheel[0]}[all]" \
+            "fastapi-websocket-rpc @ git+https://github.com/permitio/fastapi_websocket_rpc@fix/connection-resilience" \
+            "permit-broadcaster @ git+https://github.com/permitio/broadcaster@fix/connection-resilience"
           .venv/bin/python -I -c 'import fastapi_websocket_pubsub'
           uv pip check
       - name: Record the exact distributions and runtime dependency inventory

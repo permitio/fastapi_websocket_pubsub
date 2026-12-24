@@ -84,12 +84,12 @@ wheels = [
 ]
 
 [[package]]
-name = "asyncio-redis"
-version = "0.16.0"
+name = "async-timeout"
+version = "5.0.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/05/5e/9639218ee3c4a2d9923fb48486721277773a259e428866faa90246016365/asyncio_redis-0.16.0.tar.gz", hash = "sha256:ff8ce4e7e22a08e2688ae6b397aeac355473e343ce3c68ae3b713494318d848b", size = 31668, upload-time = "2020-06-08T08:35:09.093Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/ae/136395dfbfe00dfc94da3f3e136d0b13f394cba8f4841120e34226265780/async_timeout-5.0.1.tar.gz", hash = "sha256:d9321a7a3d5a6a5e187e824d2fa0793ce379a202935782d555d6e9d2735677d3", size = 9274, upload-time = "2024-11-06T16:41:39.6Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/12/d2/a8439844ff26cfc03520f5053c0dfe8b90d869553913c6b94164de357072/asyncio_redis-0.16.0-py2.py3-none-any.whl", hash = "sha256:4a134fde5ea3628ff0c7118e2424b0f26140a1bd21d5e4632058f1f662773686", size = 34062, upload-time = "2020-06-08T08:35:07.688Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/ba/e2081de779ca30d473f21f5b30e0e737c438205440784c7dfc81efc2b029/async_timeout-5.0.1-py3-none-any.whl", hash = "sha256:39e3809566ff85354557ec2398b55e096c8364bacac9405a7a1fa429e77fe76c", size = 6233, upload-time = "2024-11-06T16:41:37.9Z" },
 ]
 
 [[package]]
@@ -535,7 +535,7 @@ wheels = [
 
 [[package]]
 name = "fastapi-websocket-pubsub"
-version = "0.3.9"
+version = "2.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -580,12 +580,12 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.168.1,<1" },
-    { name = "fastapi-websocket-rpc", specifier = ">=0.1.29,<1" },
-    { name = "permit-broadcaster", specifier = ">=0.2.7,<1" },
-    { name = "permit-broadcaster", extras = ["kafka"], marker = "extra == 'kafka'", specifier = ">=0.2.7,<1" },
-    { name = "permit-broadcaster", extras = ["postgres"], marker = "extra == 'postgres'", specifier = ">=0.2.7,<1" },
-    { name = "permit-broadcaster", extras = ["redis"], marker = "extra == 'redis'", specifier = ">=0.2.7,<1" },
-    { name = "permit-broadcaster", extras = ["redis", "postgres", "kafka"], marker = "extra == 'all'", specifier = ">=0.2.7,<1" },
+    { name = "fastapi-websocket-rpc", git = "https://github.com/permitio/fastapi_websocket_rpc?branch=fix%2Fconnection-resilience" },
+    { name = "permit-broadcaster", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
+    { name = "permit-broadcaster", extras = ["kafka"], marker = "extra == 'kafka'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
+    { name = "permit-broadcaster", extras = ["postgres"], marker = "extra == 'postgres'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
+    { name = "permit-broadcaster", extras = ["redis"], marker = "extra == 'redis'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
+    { name = "permit-broadcaster", extras = ["redis", "postgres", "kafka"], marker = "extra == 'all'", git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
     { name = "websockets", specifier = ">=17.4,<18" },
 ]
@@ -611,18 +611,14 @@ dev = [
 
 [[package]]
 name = "fastapi-websocket-rpc"
-version = "0.1.29"
-source = { registry = "https://pypi.org/simple" }
+version = "1.0.0"
+source = { git = "https://github.com/permitio/fastapi_websocket_rpc?branch=fix%2Fconnection-resilience#05d4b46615512f3f7f2a00f4748e9dfb24760d8f" }
 dependencies = [
     { name = "fastapi" },
-    { name = "packaging" },
     { name = "pydantic" },
     { name = "tenacity" },
+    { name = "typing-extensions" },
     { name = "websockets" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/34/06/615dd2c70a1e3f6e48778247f1e588d5ee34e2019365e1e654b1a47f42c2/fastapi_websocket_rpc-0.1.29.tar.gz", hash = "sha256:1f6f860b2abf9cffc21a5d8404c0c61fa74a236ce5e57d923601d7cd8a4c4673", size = 20912, upload-time = "2025-05-14T14:24:41.059Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/4a/dc/f5ea35f9abce72d0b669dfaced34df27c7fa4ca47404c91dd5847a02a31e/fastapi_websocket_rpc-0.1.29-py3-none-any.whl", hash = "sha256:aff2a4cca3ba4af4d58e3a3036e28652cd14ae263870ac286893758aa84f47cb", size = 21671, upload-time = "2025-05-14T14:24:40.101Z" },
 ]
 
 [[package]]
@@ -814,12 +810,8 @@ wheels = [
 
 [[package]]
 name = "permit-broadcaster"
-version = "0.2.7"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/49/a0/6cc366abbac7084d9cd9fb5f11e0fc54daf166ede3531ad9a340e25b3540/permit_broadcaster-0.2.7.tar.gz", hash = "sha256:80789e0bec0c00eb0e5c547e1c0d20c1403b50aac8cf30c1130795be7080b8a0", size = 17335, upload-time = "2026-08-23T11:23:00.267Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/1a/0e/addbde91912f0c2deb1722746c72a2f2e8eebf2c16e6467d9fc4b3a4e68b/permit_broadcaster-0.2.7-py3-none-any.whl", hash = "sha256:3a0740a7ce8a28e143b1f390cdbf7c0773815ce0215c57a78731b10684cb6529", size = 14760, upload-time = "2026-08-23T11:22:59.073Z" },
-]
+version = "0.3.0"
+source = { git = "https://github.com/permitio/broadcaster?branch=fix%2Fconnection-resilience#4f68d53c350c9a3bf65283f67c67c3750135a490" }
 
 [package.optional-dependencies]
 kafka = [
@@ -829,7 +821,7 @@ postgres = [
     { name = "asyncpg" },
 ]
 redis = [
-    { name = "asyncio-redis" },
+    { name = "redis" },
 ]
 
 [[package]]
@@ -1157,6 +1149,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ac/82/4c9ecabab13363e72d880f2fb504c5f750433b2b6f16e99f4ec21ada284c/pytest_timeout-2.4.0.tar.gz", hash = "sha256:7e68e90b01f9eff71332b25001f85c75495fc4e3a836701876183c4bcfd0540a", size = 17973, upload-time = "2025-05-05T19:44:34.99Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fa/b6/3127540ecdf1464a00e5a01ee60a1b09175f6913f0644ac748494d9c4b21/pytest_timeout-2.4.0-py3-none-any.whl", hash = "sha256:c42667e5cdadb151aeb5b26d114aff6bdf5a907f176a007a30b940d3d865b5c2", size = 14382, upload-time = "2025-05-05T19:44:33.502Z" },
+]
+
+[[package]]
+name = "redis"
+version = "8.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "async-timeout", marker = "python_full_version < '3.11.3'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/82/98/b959e0b1c336b3057d1e7b647dc4a11915be1b52314ee00ca85bde731f33/redis-8.2.1.tar.gz", hash = "sha256:5006c60d5f9d2e907cd8e6c6c86353cac4e98373a3325f12bbfca8d160c5f9c7", size = 5927942, upload-time = "2026-12-14T14:36:38.114Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/ac/32e3a507056214c5432fd1912784d1ba69330b0eef434873531c5b467994/redis-8.2.1-py3-none-any.whl", hash = "sha256:950fa56fe0e16d12f82ab793875f7516dcb3d0d42151accbdfed5a8775c971b1", size = 752147, upload-time = "2026-12-14T14:36:36.881Z" },
 ]
 
 [[package]]

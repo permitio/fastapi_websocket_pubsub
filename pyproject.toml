@@ -58,6 +58,11 @@ dev = [
 required-version = ">=0.13.4"
 exclude-newer = "7 days"
 
+# Remove both entries when these versions are on PyPI.
+[tool.uv.sources]
+fastapi-websocket-rpc = { git = "https://github.com/permitio/fastapi_websocket_rpc", branch = "fix/connection-resilience" }
+permit-broadcaster = { git = "https://github.com/permitio/broadcaster", branch = "fix/connection-resilience" }
+
 [tool.uv.build-backend]
 module-root = ""
 
