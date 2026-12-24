@@ -376,7 +376,10 @@ async def test_a_task_started_by_a_callback_waits_for_the_disconnect(
     assert await tasks[0]
 
 
-async def test_a_close_during_a_connect_callback_reconnects(app: "FastAPI", uri: str) -> None:
+async def test_a_close_during_a_connect_callback_reconnects(
+    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("random.uniform", lambda _low, _high: 0)
     channels: asyncio.Queue[RpcChannel] = asyncio.Queue()
     PubSubEndpoint(on_connect=[channels.put]).register_route(app)
     entered: asyncio.Queue[int] = asyncio.Queue()
@@ -402,7 +405,10 @@ async def test_a_close_during_a_connect_callback_reconnects(app: "FastAPI", uri:
         await client.disconnect()
 
 
-async def test_a_failed_connect_callback_reconnects(app: "FastAPI", uri: str) -> None:
+async def test_a_failed_connect_callback_reconnects(
+    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("random.uniform", lambda _low, _high: 0)
     PubSubEndpoint().register_route(app)
     calls: list[str] = []
     recovered = asyncio.Event()

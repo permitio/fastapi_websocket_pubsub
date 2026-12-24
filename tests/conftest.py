@@ -32,22 +32,20 @@ def app() -> FastAPI:
 
 @pytest.fixture
 async def uri(app: FastAPI) -> "AsyncIterator[str]":
-    config = uvicorn.Config(
-        app, ws="websockets-sansio", lifespan="off", log_config=None, timeout_graceful_shutdown=1
-    )
+    # Server.serve does the same, but polls for its end, which takes 0.2 s in every test.
+    config = uvicorn.Config(app, ws="websockets-sansio", lifespan="off", log_config=None)
+    config.load()
     server = uvicorn.Server(config)
+    server.lifespan = config.lifespan_class(config)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-        task = asyncio.create_task(server.serve(sockets=[listener]))
-        try:
-            async with asyncio.timeout(5):
-                while not server.started:
-                    if task.done():
-                        await task
-                        pytest.fail("Server exited before binding its socket")
-                    await asyncio.sleep(0.01)
-            yield f"ws://127.0.0.1:{port}/pubsub"
-        finally:
-            server.should_exit = True
-            await task
+        await server.startup(sockets=[listener])
+        yield f"ws://127.0.0.1:{listener.getsockname()[1]}/pubsub"
+        for listening in server.servers:
+            listening.close()
+        for connection in server.server_state.connections.copy():
+            connection.shutdown()
+        async with asyncio.timeout(5):
+            await asyncio.gather(*server.server_state.tasks)
+            for listening in server.servers:
+                await listening.wait_closed()
