@@ -67,6 +67,9 @@ class EventBroadcaster:
     Broadcasts that could not be sent are held and sent in order once the backbone is back. One
     whose connection was lost before the backbone confirmed it may arrive twice.
 
+    Use one bridge for a notifier and a channel, also for several endpoints. Two of them would
+    take each other's events for local ones and send them again without end.
+
     Args:
         broadcast_url: Backend URL, including the driver scheme.
         notifier: Local notifier shared by this endpoint's subscribers.

@@ -96,6 +96,9 @@ class WebSocketRpcEventNotifier(EventNotifier):
     Callbacks of this server are awaited. Messages start on their way to a peer in publish
     order. A peer past one of the limits is closed with status 1013 and unsubscribed.
 
+    Up to 32 deliveries to a peer run at once. An override of `deliver` that awaits something
+    before it calls this class can change their order.
+
     Args:
         limits: How far a peer may fall behind. The defaults of DeliveryLimits when None.
     """

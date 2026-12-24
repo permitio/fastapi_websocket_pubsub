@@ -166,6 +166,8 @@ endpoint = PubSubEndpoint(broadcaster=bridge)
 Register this endpoint on the application as above. The endpoint shares the bridge's notifier.
 Use a `WebSocketRpcEventNotifier`, the default of an endpoint, so that a slow client doesn't hold
 up the others. A plain `EventNotifier` waits for every client.
+To serve several endpoints from one notifier, pass the same bridge to each. Two bridges with
+one notifier and one channel would send each other's events back to the broker without end.
 For a bridge managed separately, use `async with bridge:` or pair each `await bridge.connect()`
 with `await bridge.close()` in a `finally` block.
 
