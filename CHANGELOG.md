@@ -3,6 +3,12 @@
 See the [PyPI release history][history] for distributions and [the migration guide][migration]
 for changes to Python support and broker dependencies. Dates below are first upload dates.
 
+## 2.0.1 · 2026-12-28
+
+- The client no longer counts the attempts that failed in an outage once the server accepted its
+  topics. In 2.0.0, a close within a minute after an outage could make it wait up to 120 seconds
+  before it connected again. After close code 1008 or 1013 they still count.
+
 ## 2.0.0 · 2026-12-24
 
 Read [the migration guide][migration] before you update. Clients and servers of 0.3 and 1.0 keep

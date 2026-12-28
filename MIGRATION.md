@@ -79,7 +79,9 @@ line without a traceback. It names the exception type and the line of your code 
 
 - **Waits.** The client waits a random time before it connects again: up to 1 second at first, then
   up to twice as long after each failure, and 120 seconds at most. A connection that ends within 60
-  seconds counts as a failure. After close code 1008 or 1013 it always waits, 30 seconds at most.
+  seconds counts as a failure. Once the server accepted the topics, the attempts that failed
+  before it no longer count (since 2.0.1), unless it then closes with 1008 or 1013. After these
+  codes the client always waits, 30 seconds at most.
   Version 1.0.1 connected again at once.
 - **Refused handshakes.** The client also keeps trying after status 401 or 403. To end it with the
   error instead, pass the options of the RPC client. They still retry other failed connections.

@@ -643,6 +643,47 @@ async def test_only_a_connection_that_lasted_resets_the_backoff(
     assert waits.longest[:5] == [1, 2, 1, 2, 4]
 
 
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [(1000, [1, 2, 4, 1, 2, 4]), (1012, [1, 2, 4, 1, 2, 4]), (1008, [1, 2, 4, 8, 16, 30])],
+)
+async def test_failed_attempts_do_not_count_once_the_server_answered(
+    monkeypatch: pytest.MonkeyPatch, code: int, expected: list[float]
+) -> None:
+    waits = Waits(monkeypatch)
+    attempts = 0
+
+    def unavailable_at_first(
+        connection: "ServerConnection", _request: "Request"
+    ) -> "Response | None":
+        nonlocal attempts
+        attempts += 1
+        if attempts > 3:
+            return None
+        return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, "")
+
+    async def accept_and_close(connection: "ServerConnection") -> None:
+        async for message in connection:
+            request = json.loads(message)["request"]
+            call_id = request["call_id"]
+            if request["method"] == "subscribe":
+                answer = {"result": True, "result_type": "bool", "call_id": call_id}
+                await connection.send(json.dumps({"response": answer}))
+                await connection.close(code, "")
+            else:
+                await connection.send(pong(call_id))
+
+    async def ignore(**_kwargs: object) -> None: ...
+
+    async with serve(accept_and_close, "127.0.0.1", 0, process_request=unavailable_at_first) as (
+        server
+    ):
+        port = next(iter(server.sockets)).getsockname()[1]
+        async with PubSubClient(["paid"], ignore, server_uri=f"ws://127.0.0.1:{port}/pubsub"):
+            await waits.until(len(expected))
+    assert waits.longest[: len(expected)] == expected
+
+
 async def test_a_callback_that_fails_on_a_settled_connection_still_waits(
     app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

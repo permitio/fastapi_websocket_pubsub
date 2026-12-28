@@ -71,23 +71,35 @@ class _Backoff:
     """Decide how long the client waits before it connects again."""
 
     def __init__(self) -> None:
-        self._failures = 0
+        # Attempts since the server last answered, and connections that ended early after it did.
+        self._unanswered = 0
+        self._ended_early = 0
 
-    def next_wait(self, lasted: float, close_code: int | None, *, closed: bool) -> float:
+    def next_wait(
+        self, lasted: float, close_code: int | None, *, answered: bool, closed: bool
+    ) -> float:
         """Return the seconds to wait after a connection, or an attempt, that ended.
 
         Args:
             lasted: Seconds that the connection was open, 0 if it never was.
             close_code: Code the connection closed with, if any.
+            answered: Whether the server accepted the topics of the client. The attempts that
+                failed before it did were an outage, which is over, and no longer count.
             closed: Whether a close ended it, and not another error.
         """
         refused = close_code in {POLICY_VIOLATION, TRY_AGAIN_LATER}
+        if answered and not refused:
+            self._unanswered = 0
         if lasted >= SETTLED_SECONDS:
-            self._failures = 0
+            self._unanswered = self._ended_early = 0
             if closed and not refused:
                 return 0
-        longest = min(2**self._failures, MAX_REFUSAL_WAIT_SECONDS if refused else MAX_WAIT_SECONDS)
-        self._failures += 1
+        failures = self._unanswered + self._ended_early
+        longest = min(2**failures, MAX_REFUSAL_WAIT_SECONDS if refused else MAX_WAIT_SECONDS)
+        if answered:
+            self._ended_early += 1
+        else:
+            self._unanswered += 1
         return random.uniform(MIN_WAIT_SECONDS, longest)  # noqa: S311 - jitter, not cryptography.
 
 
@@ -173,6 +185,7 @@ class PubSubClient:
         self._rpc_channel: RpcChannel | None = None
         self._running_callbacks: set[object] = set()
         self._opened_at: float | None = None
+        self._answered = False
         # The connection whose server has not accepted the topics yet.
         self._subscribing: RpcChannel | None = None
         if topics is not None and topics:
@@ -317,6 +330,7 @@ class PubSubClient:
             )
             self._opened_at = None
             self._subscribing = None
+            self._answered = False
             connected = False
             error: Exception | None = None
             try:
@@ -336,7 +350,9 @@ class PubSubClient:
                     raise
                 error = failure
             closed = error is None or isinstance(error, RpcChannelClosedException)
-            wait = backoff.next_wait(self._lasted(), self._close_code(client), closed=closed)
+            wait = backoff.next_wait(
+                self._lasted(), self._close_code(client), answered=self._answered, closed=closed
+            )
             # The RPC client has logged the reason.
             get_logger("PubSubClient").info(
                 f"Connecting to {_server_name(uri)} again in {wait:.1f}s"
@@ -386,6 +402,7 @@ class PubSubClient:
         self._opened_at = asyncio.get_running_loop().time()
         self._rpc_channel = channel
         await self._subscribe_all(channel)
+        self._answered = True
         self._ready_event.set()
         callbacks = [partial(self._run_callback, callback) for callback in self._on_connect]
         await channel.on_handler_event(callbacks, self, channel)
