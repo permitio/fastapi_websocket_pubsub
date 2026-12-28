@@ -132,8 +132,9 @@ again whenever the connection ends.
   time of up to 1 second, then up to twice as long after each failure, with a limit of 120 seconds.
   When the server closes with 1008 (refused) or 1013 (try again later), the limit is 30 seconds.
   A connection that lasted 60 seconds resets the wait. After it, a normal close reconnects at once.
-  Once the server accepted the topics, the attempts that failed before it no longer count, unless
-  it then closes with 1008 or 1013.
+  Once the server accepted the topics, the attempts that failed before that no longer count, unless
+  it then closes with 1008 or 1013. Connections that it accepted and that ended within 60 seconds
+  still count.
   Only an error in the configuration ends the client: an invalid URI, an unknown connection option
   or a missing extra.
 - **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to

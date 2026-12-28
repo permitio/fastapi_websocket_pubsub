@@ -643,22 +643,34 @@ async def test_only_a_connection_that_lasted_resets_the_backoff(
     assert waits.longest[:5] == [1, 2, 1, 2, 4]
 
 
+@pytest.mark.parametrize("callback_still_runs", [False, True])
 @pytest.mark.parametrize(
-    ("code", "expected"),
-    [(1000, [1, 2, 4, 1, 2, 4]), (1012, [1, 2, 4, 1, 2, 4]), (1008, [1, 2, 4, 8, 16, 30])],
+    ("code", "away_at", "expected"),
+    [
+        (1000, {1, 2, 3}, [1, 2, 4, 1, 2, 4]),
+        (1012, {1, 2, 3}, [1, 2, 4, 1, 2, 4]),
+        (1008, {1, 2, 3}, [1, 2, 4, 8, 16, 30]),
+        # The first of two outages ends with an accepted connection, which still counts.
+        (1012, {1, 2, 3, 5, 6, 7}, [1, 2, 4, 1, 2, 4, 8, 2, 4]),
+    ],
 )
 async def test_failed_attempts_do_not_count_once_the_server_answered(
-    monkeypatch: pytest.MonkeyPatch, code: int, expected: list[float]
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    away_at: set[int],
+    expected: list[float],
+    *,
+    callback_still_runs: bool,
 ) -> None:
     waits = Waits(monkeypatch)
     attempts = 0
 
-    def unavailable_at_first(
+    def unavailable_at_times(
         connection: "ServerConnection", _request: "Request"
     ) -> "Response | None":
         nonlocal attempts
         attempts += 1
-        if attempts > 3:
+        if attempts not in away_at:
             return None
         return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, "")
 
@@ -675,11 +687,16 @@ async def test_failed_attempts_do_not_count_once_the_server_answered(
 
     async def ignore(**_kwargs: object) -> None: ...
 
-    async with serve(accept_and_close, "127.0.0.1", 0, process_request=unavailable_at_first) as (
+    async def on_connect(_client: PubSubClient, _channel: "RpcChannel") -> None:
+        if callback_still_runs:
+            await asyncio.Event().wait()
+
+    async with serve(accept_and_close, "127.0.0.1", 0, process_request=unavailable_at_times) as (
         server
     ):
         port = next(iter(server.sockets)).getsockname()[1]
-        async with PubSubClient(["paid"], ignore, server_uri=f"ws://127.0.0.1:{port}/pubsub"):
+        uri = f"ws://127.0.0.1:{port}/pubsub"
+        async with PubSubClient(["paid"], ignore, on_connect=[on_connect], server_uri=uri):
             await waits.until(len(expected))
     assert waits.longest[: len(expected)] == expected
 

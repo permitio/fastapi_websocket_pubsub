@@ -71,7 +71,7 @@ class _Backoff:
     """Decide how long the client waits before it connects again."""
 
     def __init__(self) -> None:
-        # Attempts since the server last answered, and connections that ended early after it did.
+        # Attempts that the server did not answer, and connections that ended early after it did.
         self._unanswered = 0
         self._ended_early = 0
 
@@ -84,7 +84,8 @@ class _Backoff:
             lasted: Seconds that the connection was open, 0 if it never was.
             close_code: Code the connection closed with, if any.
             answered: Whether the server accepted the topics of the client. The attempts that
-                failed before it did were an outage, which is over, and no longer count.
+                failed before it did were an outage, which is over, and no longer count,
+                unless the close code is a refusal.
             closed: Whether a close ended it, and not another error.
         """
         refused = close_code in {POLICY_VIOLATION, TRY_AGAIN_LATER}

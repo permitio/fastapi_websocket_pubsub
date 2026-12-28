@@ -3,7 +3,7 @@
 See the [PyPI release history][history] for distributions and [the migration guide][migration]
 for changes to Python support and broker dependencies. Dates below are first upload dates.
 
-## 2.0.1 · 2026-12-28
+## 2.0.1 · 2026-12-29
 
 - The client no longer counts the attempts that failed in an outage once the server accepted its
   topics. In 2.0.0, a close within a minute after an outage could make it wait up to 120 seconds
