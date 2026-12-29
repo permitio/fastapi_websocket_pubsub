@@ -54,7 +54,7 @@ Issues = "https://github.com/permitio/fastapi_websocket_pubsub/issues"
 dev = [
     "coverage==7.18.0",
     "pip-audit==2.10.1",
-    "prek==0.6.1",
+    "prek==0.6.2",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
