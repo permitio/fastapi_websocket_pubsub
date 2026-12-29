@@ -131,7 +131,8 @@ again whenever the connection ends.
 - **Failures.** The client retries every failure, including a refused handshake. It waits a random
   time of up to 1 second, then up to twice as long after each failure, with a limit of 120 seconds.
   When the server closes with 1008 (refused) or 1013 (try again later), the limit is 30 seconds.
-  A connection that lasted 60 seconds resets the wait. After it, a normal close reconnects at once.
+  A connection that lasted 60 seconds resets the wait. After it, the client reconnects at
+  once, also when the connection was lost. After 1008, 1013 or a failed connect callback it waits.
   Once the server accepted the topics, the attempts that failed before that no longer count, unless
   it then closes with 1008 or 1013. Connections that it accepted and that ended within 60 seconds
   still count.

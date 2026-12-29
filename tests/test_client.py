@@ -623,6 +623,7 @@ async def test_only_a_connection_that_lasted_resets_the_backoff(
     waits = Waits(monkeypatch)
     monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.SETTLED_SECONDS", 0.05)
     attempts = 0
+    settled = asyncio.Event()
 
     def refuse_all_but_the_third(
         connection: "ServerConnection", _request: "Request"
@@ -634,11 +635,16 @@ async def test_only_a_connection_that_lasted_resets_the_backoff(
     async def last(connection: "ServerConnection") -> None:
         call_id = json.loads(await connection.recv())["request"]["call_id"]
         await connection.send(pong(call_id))
-        await asyncio.sleep(0.3)
+        await settled.wait()
+        # With this code, only the time that the connection lasted resets the backoff.
+        await connection.close(1013, "")
 
     async with serve(last, "127.0.0.1", 0, process_request=refuse_all_but_the_third) as server:
         port = next(iter(server.sockets)).getsockname()[1]
-        async with PubSubClient(server_uri=f"ws://127.0.0.1:{port}/pubsub"):
+        async with PubSubClient(server_uri=f"ws://127.0.0.1:{port}/pubsub") as client:
+            await client.wait_until_ready()
+            await asyncio.sleep(0.1)  # At least SETTLED_SECONDS. Longer does no harm.
+            settled.set()
             await waits.until(5)
     assert waits.longest[:5] == [1, 2, 1, 2, 4]
 
@@ -670,17 +676,19 @@ async def test_failed_attempts_do_not_count_once_the_server_answered(
     ) -> "Response | None":
         nonlocal attempts
         attempts += 1
-        if attempts not in away_at:
-            return None
-        return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, "")
+        # Every other failed attempt connects, and ends before the server accepts the topics.
+        if attempts in away_at and attempts % 2:
+            return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, "")
+        return None
 
     async def accept_and_close(connection: "ServerConnection") -> None:
         async for message in connection:
             request = json.loads(message)["request"]
             call_id = request["call_id"]
             if request["method"] == "subscribe":
-                answer = {"result": True, "result_type": "bool", "call_id": call_id}
-                await connection.send(json.dumps({"response": answer}))
+                if attempts not in away_at:
+                    answer = {"result": True, "result_type": "bool", "call_id": call_id}
+                    await connection.send(json.dumps({"response": answer}))
                 await connection.close(code, "")
             else:
                 await connection.send(pong(call_id))
