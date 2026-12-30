@@ -35,14 +35,20 @@ DisconnectCallback = Callable[..., Awaitable[object]]
 # Called with the keyword arguments topic and data.
 TopicCallback = Callable[..., Awaitable[object]]
 
-# After a connection that lasted this long, the backoff starts again from its first wait.
+# After a connection that lasted this long, the backoff starts again, and the client
+# connects again at once.
 SETTLED_SECONDS = 60
+# After one that lasted this long and that the server closed in order, the backoff starts
+# again from its first wait. A server that is replaced closes so.
+SERVED_SECONDS = 5
 MIN_WAIT_SECONDS = 0.1
 MAX_WAIT_SECONDS = 120
 MAX_REFUSAL_WAIT_SECONDS = 30
 UNSUBSCRIBE_TIMEOUT = 30
 POLICY_VIOLATION = 1008
 TRY_AGAIN_LATER = 1013
+# Normal closure, going away and service restart.
+ORDERLY_CLOSES = frozenset({1000, 1001, 1012})
 ALREADY_RUNNING = "Client already running"
 
 # The callbacks that the current task runs in, or was started by.
@@ -91,6 +97,8 @@ class _Backoff:
         refused = close_code in {POLICY_VIOLATION, TRY_AGAIN_LATER}
         if answered and not refused:
             self._unanswered = 0
+            if lasted >= SERVED_SECONDS and close_code in ORDERLY_CLOSES:
+                self._ended_early = 0
         if lasted >= SETTLED_SECONDS:
             self._unanswered = self._ended_early = 0
             if closed and not refused:

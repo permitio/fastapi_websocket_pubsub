@@ -649,6 +649,50 @@ async def test_only_a_connection_that_lasted_resets_the_backoff(
     assert waits.longest[:5] == [1, 2, 1, 2, 4]
 
 
+@pytest.mark.parametrize(
+    ("lasted", "code", "expected"),
+    [
+        (5, 1000, [1, 1, 1, 1]),
+        (5, 1001, [1, 1, 1, 1]),
+        (59, 1012, [1, 1, 1, 1]),
+        (4.9, 1012, [1, 2, 4, 8]),
+        # A refusal, an error (also one of the client itself) and a loss without a close.
+        (59, 1008, [1, 2, 4, 8]),
+        (59, 1013, [1, 2, 4, 8]),
+        (59, 1011, [1, 2, 4, 8]),
+        (59, None, [1, 2, 4, 8]),
+    ],
+)
+async def test_an_orderly_close_of_a_served_client_starts_the_backoff_again(
+    monkeypatch: pytest.MonkeyPatch, lasted: float, code: int | None, expected: list[float]
+) -> None:
+    waits = Waits(monkeypatch)
+    monkeypatch.setattr(PubSubClient, "_lasted", lambda _client: lasted)
+
+    async def accept_and_close(connection: "ServerConnection") -> None:
+        async for message in connection:
+            request = json.loads(message)["request"]
+            if request["method"] != "subscribe":
+                await connection.send(pong(request["call_id"]))
+                continue
+            answer = {"result": True, "result_type": "bool", "call_id": request["call_id"]}
+            await connection.send(json.dumps({"response": answer}))
+            if code is None:
+                # Close the socket after what was sent, without a close frame.
+                connection.transport.close()
+            else:
+                await connection.close(code, "")
+
+    async def ignore(**_kwargs: object) -> None: ...
+
+    async with serve(accept_and_close, "127.0.0.1", 0) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        uri = f"ws://127.0.0.1:{port}/pubsub"
+        async with PubSubClient(["paid"], ignore, server_uri=uri):
+            await waits.until(len(expected))
+    assert waits.longest[: len(expected)] == expected
+
+
 @pytest.mark.parametrize("callback_still_runs", [False, True])
 @pytest.mark.parametrize(
     ("code", "away_at", "expected"),

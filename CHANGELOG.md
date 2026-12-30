@@ -3,6 +3,13 @@
 See the [PyPI release history][history] for distributions and [the migration guide][migration]
 for changes to Python support and broker dependencies. Dates below are first upload dates.
 
+## 2.0.2 · 2026-12-30
+
+- The client connects again within a second after a server that accepted its topics closed the
+  connection in order (1000, 1001 or 1012) after 5 seconds or more, however often that happens. In
+  2.0.1, each connection that ended within 60 seconds made the next wait longer, so a client whose
+  servers were replaced one after the other stayed away for longer each time.
+
 ## 2.0.1 · 2026-12-29
 
 - The client no longer counts the attempts that failed in an outage once the server accepted its
