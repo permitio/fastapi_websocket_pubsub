@@ -35,8 +35,8 @@ DisconnectCallback = Callable[..., Awaitable[object]]
 # Called with the keyword arguments topic and data.
 TopicCallback = Callable[..., Awaitable[object]]
 
-# After a connection that lasted this long, the backoff starts again, and the client
-# connects again at once.
+# After a connection that lasted this long, the backoff starts again. The client then connects
+# again at once, except after a refusal or an error.
 SETTLED_SECONDS = 60
 # After one that lasted this long and that the server closed in order, the backoff starts
 # again from its first wait. A server that is replaced closes so.
