@@ -650,24 +650,38 @@ async def test_only_a_connection_that_lasted_resets_the_backoff(
 
 
 @pytest.mark.parametrize(
-    ("lasted", "code", "expected"),
+    # Each connection: the seconds it lasted, its close code and whether the topics were accepted.
+    ("connections", "expected"),
     [
-        (5, 1000, [1, 1, 1, 1]),
-        (5, 1001, [1, 1, 1, 1]),
-        (59, 1012, [1, 1, 1, 1]),
-        (4.9, 1012, [1, 2, 4, 8]),
+        ([(5, 1000, True)] * 4, [1, 1, 1, 1]),
+        ([(5, 1001, True)] * 4, [1, 1, 1, 1]),
+        ([(59, 1012, True)] * 4, [1, 1, 1, 1]),
+        ([(4.9, 1012, True)] * 4, [1, 2, 4, 8]),
         # A refusal, an error (also one of the client itself) and a loss without a close.
-        (59, 1008, [1, 2, 4, 8]),
-        (59, 1013, [1, 2, 4, 8]),
-        (59, 1011, [1, 2, 4, 8]),
-        (59, None, [1, 2, 4, 8]),
+        ([(59, 1008, True)] * 4, [1, 2, 4, 8]),
+        ([(59, 1013, True)] * 4, [1, 2, 4, 8]),
+        ([(59, 1011, True)] * 4, [1, 2, 4, 8]),
+        ([(59, None, True)] * 4, [1, 2, 4, 8]),
+        # Without accepted topics it counts. With them it forgets the failures before it, and
+        # is the first of the next ones.
+        (
+            [(59, 1011, True), (5, 1012, False), (5, 1012, True), (59, 1011, True)],
+            [1, 2, 1, 2],
+        ),
     ],
 )
 async def test_an_orderly_close_of_a_served_client_starts_the_backoff_again(
-    monkeypatch: pytest.MonkeyPatch, lasted: float, code: int | None, expected: list[float]
+    monkeypatch: pytest.MonkeyPatch,
+    connections: list[tuple[float, int | None, bool]],
+    expected: list[float],
 ) -> None:
     waits = Waits(monkeypatch)
-    monkeypatch.setattr(PubSubClient, "_lasted", lambda _client: lasted)
+
+    def current() -> tuple[float, int | None, bool]:
+        # The client connects again after the last one too, until the test stops it.
+        return connections[min(len(waits.longest), len(connections) - 1)]
+
+    monkeypatch.setattr(PubSubClient, "_lasted", lambda _client: current()[0])
 
     async def accept_and_close(connection: "ServerConnection") -> None:
         async for message in connection:
@@ -675,8 +689,10 @@ async def test_an_orderly_close_of_a_served_client_starts_the_backoff_again(
             if request["method"] != "subscribe":
                 await connection.send(pong(request["call_id"]))
                 continue
-            answer = {"result": True, "result_type": "bool", "call_id": request["call_id"]}
-            await connection.send(json.dumps({"response": answer}))
+            _, code, accepted = current()
+            if accepted:
+                answer = {"result": True, "result_type": "bool", "call_id": request["call_id"]}
+                await connection.send(json.dumps({"response": answer}))
             if code is None:
                 # Close the socket after what was sent, without a close frame.
                 connection.transport.close()
