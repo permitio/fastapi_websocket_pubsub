@@ -135,7 +135,8 @@ again whenever the connection ends.
   once, also when the connection was lost. After 1008, 1013 or a failed connect callback it waits.
   Once the server accepted the topics, the attempts that failed before that no longer count, unless
   it then closes with 1008 or 1013. Connections that it accepted and that ended within 60 seconds
-  still count.
+  still count. When it closes one of them with 1000, 1001 or 1012 after 5 seconds or more, as a
+  server that is replaced does, the waits start again from up to 1 second.
   Only an error in the configuration ends the client: an invalid URI, an unknown connection option
   or a missing extra.
 - **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to

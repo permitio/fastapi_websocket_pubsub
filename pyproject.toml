@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "fastapi-websocket-pubsub"
-version = "2.0.1"
+version = "2.0.2"
 description = "Publish and subscribe to events over WebSockets with FastAPI."
 readme = "README.md"
 requires-python = ">=3.11"
