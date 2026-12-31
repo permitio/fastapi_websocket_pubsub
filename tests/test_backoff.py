@@ -1,5 +1,6 @@
 """How long the client waits before it connects again. No test here waits or connects."""
 
+from collections import Counter
 from dataclasses import dataclass, replace
 from itertools import cycle, islice
 from random import Random
@@ -22,6 +23,7 @@ class End:
     answered: bool = False
     closed: bool = False
     handshake_refused: bool = False
+    took: float = 0
 
 
 NO_ANSWER = End()
@@ -47,6 +49,7 @@ def wait_after(backoff: _Backoff, end: End) -> float:
         answered=end.answered,
         closed=end.closed,
         handshake_refused=end.handshake_refused,
+        took=end.took,
     )
 
 
@@ -128,6 +131,12 @@ def test_a_client_without_an_answer_waits_ten_seconds_at_most(ends: list[End]) -
     ]
 
 
+@pytest.mark.parametrize("failure", FAILURES)
+def test_the_waits_go_on_after_a_day_of_failures(failure: End) -> None:
+    backoff = _Backoff(max_wait=7.5, max_refusal_wait=7.5)
+    assert [wait_after(backoff, failure) for _ in range(10_000)][3:] == [7.5] * 9_997
+
+
 def test_errors_of_the_client_wait_ten_seconds_at_most() -> None:
     assert waits_after([FAILED_CALLBACK] * 7) == [1, 2, 4, 8, 10, 10, 10]
     # They have a wait after a minute too, but the ones before it no longer count.
@@ -144,6 +153,38 @@ def test_errors_of_the_client_and_missing_answers_have_their_own_counts() -> Non
 @pytest.mark.parametrize("refusal", REFUSALS)
 def test_a_refused_client_waits_five_seconds_at_most(refusal: End) -> None:
     assert waits_after([refusal] * 8) == [1, 2, 4, 5, 5, 5, 5, 5]
+
+
+def test_the_time_that_a_refused_handshake_took_is_part_of_the_wait() -> None:
+    waits = {
+        took: waits_after([replace(REFUSED_HANDSHAKE, took=took)] * 5) for took in (0.5, 3, 5, 60)
+    }
+    # However long it took, a wait of up to 1 second stays.
+    assert waits == {
+        0.5: [1, 1.5, 3.5, 4.5, 4.5],
+        3: [1, 1, 1, 2, 2],
+        5: [1, 1, 1, 1, 1],
+        60: [1, 1, 1, 1, 1],
+    }
+
+
+@pytest.mark.parametrize("end", [end for end in FAILURES if end != REFUSED_HANDSHAKE])
+def test_the_time_that_another_attempt_took_does_not_count(end: End) -> None:
+    assert waits_after([replace(end, took=60)] * 5) == waits_after([end] * 5)
+
+
+@pytest.mark.parametrize("refusals", [1, 2, 3, 4])
+def test_clients_whose_refusal_was_held_do_not_come_back_together(
+    monkeypatch: pytest.MonkeyPatch, refusals: int
+) -> None:
+    monkeypatch.setattr("random.uniform", Random(0).uniform)  # noqa: S311 - not a secret.
+    held = [replace(REFUSED_HANDSHAKE, took=5)] * refusals
+    waits = [waits_after(held)[-1] for _ in range(1000)]
+    # About 100 of them come back in each tenth of the second.
+    tenths = Counter(int(wait * 10) for wait in waits)
+    assert max(waits) <= 1
+    assert all(tenths[tenth] > 50 for tenth in range(1, 10))
+    assert max(tenths.values()) < 150
 
 
 @pytest.mark.parametrize("refusal", REFUSALS)

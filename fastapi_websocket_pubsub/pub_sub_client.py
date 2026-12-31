@@ -136,6 +136,7 @@ class _Backoff:
         answered: bool,
         closed: bool,
         handshake_refused: bool,
+        took: float,
     ) -> float:
         """Return the seconds to wait after a connection, or an attempt, that ended.
 
@@ -149,6 +150,7 @@ class _Backoff:
             answered: Whether the server accepted the topics of the client.
             closed: Whether a close or a loss ended it, and not another error.
             handshake_refused: Whether the server refused the client before a connection opened.
+            took: Seconds from the start of the attempt to its end.
         """
         refused = handshake_refused or close_code in {POLICY_VIOLATION, TRY_AGAIN_LATER}
         served = answered and closed and not refused
@@ -170,7 +172,13 @@ class _Backoff:
             self._failed += 1
         else:
             self._unanswered += 1
-        return self._random_wait(longest)
+        wait: float = self._random_wait(longest)
+        if handshake_refused:
+            # A server may hold its refusal back to slow clients down. The two waits must not add up
+            # for a client whose token works again. But clients that were refused together must not
+            # come back together, so the same draw, scaled to the first wait of 1 second, stays.
+            wait = max(wait / longest, wait - took)
+        return wait
 
     @staticmethod
     def _random_wait(longest: float) -> float:
@@ -216,7 +224,8 @@ class PubSubClient:
     The environment variables WS_PUBSUB_MAX_WAIT_SECONDS and WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS
     set the longest of these waits. The defaults are 10 seconds, and 5 seconds after a refusal.
     The client reads them when it starts. Each takes a number from 1 to 3600. After status 401 or
-    403 the wait counts from the start of the refused attempt.
+    403 the wait counts from the start of the refused attempt, but a random one of up to 1 second
+    always stays.
 
     Args:
         topics: Initial topics to subscribe to on every connection.
@@ -445,18 +454,14 @@ class PubSubClient:
             closed = error is None or (
                 isinstance(error, RpcChannelClosedException) and not self._callback_failed
             )
-            handshake_refused = self._handshake_refused(error)
             wait = backoff.next_wait(
                 self._lasted(),
                 self._close_code(client),
                 answered=self._answered,
                 closed=closed,
-                handshake_refused=handshake_refused,
+                handshake_refused=self._handshake_refused(error),
+                took=asyncio.get_running_loop().time() - started,
             )
-            if handshake_refused:
-                # A server may hold its refusal back to slow clients down. The two waits must not
-                # add up for a client whose token works again.
-                wait = max(0, wait - (asyncio.get_running_loop().time() - started))
             # The RPC client has logged the reason.
             get_logger("PubSubClient").info(
                 f"Connecting to {_server_name(uri)} again in {wait:.1f}s"

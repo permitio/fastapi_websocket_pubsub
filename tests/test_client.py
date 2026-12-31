@@ -697,10 +697,11 @@ async def test_the_client_waits_before_it_connects_again(monkeypatch: pytest.Mon
     [
         (401, 0, [1, 2, 4, 5, 5]),
         (403, 0, [1, 2, 4, 5, 5]),
-        (403, 1.5, [0, 0.5, 2.5, 3.5, 3.5]),
-        (401, 5, [0, 0, 0, 0, 0]),
-        (403, 5, [0, 0, 0, 0, 0]),
-        (403, 7, [0, 0, 0, 0, 0]),
+        # A random wait of up to 1 second stays, or clients refused together would return together.
+        (403, 1.5, [1, 1, 2.5, 3.5, 3.5]),
+        (401, 5, [1, 1, 1, 1, 1]),
+        (403, 5, [1, 1, 1, 1, 1]),
+        (403, 7, [1, 1, 1, 1, 1]),
         # A slow server that did not refuse the handshake is not asked more often.
         (503, 5, [1, 2, 4, 8, 10]),
         (1008, 5, [1, 2, 4, 5, 5]),

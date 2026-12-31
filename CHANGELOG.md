@@ -19,7 +19,8 @@ for changes to Python support and broker dependencies. Dates below are first upl
   back sooner. In 2.0.2 the limit was 120 seconds after a handshake refused with status 401 or 403,
   and 30 seconds after close code 1008 or 1013.
 - After a handshake refused with status 401 or 403 the wait counts from the start of that attempt,
-  not from its end. A server that holds its refusal back no longer makes the wait longer.
+  not from its end, so the time that a server holds its refusal back is part of the wait. A random
+  wait of up to 1 second always stays, so that clients refused together do not come back together.
 - A server that does not answer `subscribe` no longer keeps the client waiting forever. After 30
   seconds, or after `default_response_timeout`, the client logs a warning, closes the connection and
   connects again, as it does for `unsubscribe`. `await client.subscribe(...)` then raises
