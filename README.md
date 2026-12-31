@@ -128,23 +128,23 @@ to receive another event. Use Ctrl+C to stop the server.
 the client's context, starts a task that connects, subscribes to the client's topics and connects
 again whenever the connection ends.
 
-- **Failures.** The client retries every failure, including a refused handshake. It waits a random
-  time of up to 1 second, then up to twice as long after each failure, with a limit of 10 seconds.
-  When the server refuses the client, with status 401 or 403 or with close code 1008 (refused) or
-  1013 (try again later), the limit is 30 seconds. You can [set other limits][limits].
-  A connection that lasted 60 seconds resets the wait. After it, the client reconnects at
-  once, also when the connection was lost. After 1008, 1013 or a failed connect callback it waits.
-  Once the server accepted the topics, the attempts that failed before that no longer count, unless
-  it then closes with 1008 or 1013. Connections that it accepted and that ended within 60 seconds
-  still count, but only for the waits after other such connections and after a refusal. When the
-  server closes one of them with 1000, 1001 or 1012 after 5 seconds or more, as a server that is
-  replaced does, the waits start again from up to 1 second.
-  Only an error in the configuration ends the client: an invalid URI, an unknown connection option
-  or a missing extra.
+- **Lost connections.** Once the server accepted the topics, the client connects again at once
+  when the connection is closed or lost. Only when two such connections in a row ended within 60
+  seconds, it first waits a random time of up to 1 second.
+- **Failed attempts.** The client retries every failure, including a refused handshake. It waits a
+  random time of up to 1 second, then up to twice as long after each failure, with a limit of 10
+  seconds. The waits start again from up to 1 second once a connection worked. A connect callback
+  that raises an exception has such waits of its own, unless it failed because the connection was
+  lost.
+- **Refusals.** When the server refuses the client, with status 401 or 403 or with close code 1008
+  (refused) or 1013 (try again later), the waits grow in the same way, with a limit of 30 seconds.
+  You can [set other limits][limits].
+- **Configuration errors.** Only an error in the configuration ends the client: an invalid URI, an
+  unknown connection option or a missing extra.
 - **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to
   connect. The error of the last attempt ends the client, and `await client.wait_until_done()`
   raises it. `retry_config=False` makes one attempt. With both, the client still connects again
-  after the server closes an open connection. The error is `SubscriptionsRefusedError` when the
+  after an open connection was closed or lost. The error is `SubscriptionsRefusedError` when the
   server refused the topics that the client subscribes to while it connects.
 - **Stopping.** `await client.disconnect()` stops the client in any phase. You can call it twice,
   after a failure and inside a callback. Cancelling the task that runs `client.run(uri)`
@@ -160,18 +160,18 @@ them when it starts, and logs both limits in one line of level `INFO`.
 
 | Variable | Default | Range | Longest wait in seconds |
 | --- | --- | --- | --- |
-| `WS_PUBSUB_MAX_WAIT_SECONDS` | 10 | 1 to 3600 | After a lost connection, and while the server does not answer |
+| `WS_PUBSUB_MAX_WAIT_SECONDS` | 10 | 1 to 3600 | While the server does not answer, and after a failed connect callback |
 | `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` | 30 | 1 to 3600 | After a refusal: status 401 or 403, or close code 1008 or 1013 |
 
 - **Growth.** A limit only ends the growth of the waits. With 20 they go up to 1, 2, 4, 8, 16 and
   then 20 seconds.
 - **Values.** Fractions such as `7.5` are allowed, and neither limit depends on the other. An empty
   variable counts as unset. For any other value the client logs a warning and uses the default.
-- **Low values.** With a low limit, all clients of a server come back at almost the same moment
-  after an outage.
+- **Low values.** When a server closes, all its clients try again at once, whatever the limits are.
+  With a low limit they also come back at almost the same moment after an outage.
 - **Your own retries.** With `retry_config`, your Tenacity options set the waits between the
   attempts to connect, also after a refused handshake or refused topics. The variables then hold
-  only for the wait after an open connection ended.
+  only for the wait after an open connection ended with a refusal or an error.
 
 ## Configure a server
 

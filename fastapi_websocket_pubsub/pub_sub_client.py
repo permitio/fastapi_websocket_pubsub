@@ -38,12 +38,8 @@ DisconnectCallback = Callable[..., Awaitable[object]]
 # Called with the keyword arguments topic and data.
 TopicCallback = Callable[..., Awaitable[object]]
 
-# After a connection that lasted this long, the backoff starts again. The client then connects
-# again at once, except after a refusal or an error.
+# A connection that ended sooner is a short one.
 SETTLED_SECONDS = 60
-# After one that lasted this long and that the server closed in order, the backoff starts
-# again from its first wait. A server that is replaced closes so.
-SERVED_SECONDS = 5
 MIN_WAIT_SECONDS = 0.1
 MAX_WAIT_SECONDS = 10
 # After a refusal, which the next attempt will most likely meet too.
@@ -51,16 +47,16 @@ MAX_REFUSAL_WAIT_SECONDS = 30
 # Environment variables that replace the two limits above.
 MAX_WAIT_VARIABLE = "WS_PUBSUB_MAX_WAIT_SECONDS"
 MAX_REFUSAL_WAIT_VARIABLE = "WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS"
-# The first wait goes up to 1 second. A lower limit would bring all clients back at once.
+# The first wait goes up to 1 second, whatever the limit is.
 LOWEST_LIMIT_SECONDS = 1
 # A higher one, such as a value meant as milliseconds, would keep a client away for hours.
 HIGHEST_LIMIT_SECONDS = 3600
 UNSUBSCRIBE_TIMEOUT = 30
+# For the ping that tells whether the connection was lost when a connect callback failed.
+LOSS_CHECK_TIMEOUT = 1
 POLICY_VIOLATION = 1008
 TRY_AGAIN_LATER = 1013
 REFUSED_HANDSHAKES = frozenset({HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN})
-# Normal closure, going away and service restart.
-ORDERLY_CLOSES = frozenset({1000, 1001, 1012})
 ALREADY_RUNNING = "Client already running"
 
 # The callbacks that the current task runs in, or was started by.
@@ -111,7 +107,7 @@ class _Backoff:
     """Decide how long the client waits before it connects again.
 
     Args:
-        max_wait: Longest wait in seconds, except after a refusal.
+        max_wait: Longest wait in seconds after a failure that is no refusal.
         max_refusal_wait: Longest wait after a refusal.
     """
 
@@ -122,10 +118,13 @@ class _Backoff:
     ) -> None:
         self._max_wait = max_wait
         self._max_refusal_wait = max_refusal_wait
-        # Attempts that the server did not answer, and connections that ended early after it did.
-        # Each count sets the waits after its own kind. After a refusal both do.
+        # Attempts that the server did not answer, and connections that it accepted and then
+        # refused, or that an error of the client ended. Each count sets the waits after its own
+        # kind. After a refusal both do.
         self._unanswered = 0
-        self._ended_early = 0
+        self._failed = 0
+        # Whether the last connection that the server served was a short one.
+        self._was_short = False
 
     def next_wait(
         self,
@@ -138,33 +137,41 @@ class _Backoff:
     ) -> float:
         """Return the seconds to wait after a connection, or an attempt, that ended.
 
+        There is no wait after a connection that the server served and that a close or a loss
+        ended. Only if the one before it was short too, the client waits up to 1 second. Without
+        that, a server that accepts each connection and then dies would get a tight loop.
+
         Args:
             lasted: Seconds that the connection was open, 0 if it never was.
             close_code: Code the connection closed with, if any.
-            answered: Whether the server accepted the topics of the client. The attempts that
-                failed before it did were an outage, which is over, and no longer count,
-                unless the close code is a refusal.
-            closed: Whether a close ended it, and not another error.
+            answered: Whether the server accepted the topics of the client.
+            closed: Whether a close or a loss ended it, and not another error.
             handshake_refused: Whether the server refused the client before a connection opened.
         """
         refused = handshake_refused or close_code in {POLICY_VIOLATION, TRY_AGAIN_LATER}
+        served = answered and closed and not refused
+        short = lasted < SETTLED_SECONDS
         if answered and not refused:
             self._unanswered = 0
-            if lasted >= SERVED_SECONDS and close_code in ORDERLY_CLOSES:
-                self._ended_early = 0
-        if lasted >= SETTLED_SECONDS:
-            self._unanswered = self._ended_early = 0
-            if closed and not refused:
-                return 0
+        if served or not short:
+            self._unanswered = self._failed = 0
+        if served:
+            again = short and self._was_short
+            self._was_short = short
+            return self._random_wait(1) if again else 0
         if refused:
-            longest = min(2 ** (self._unanswered + self._ended_early), self._max_refusal_wait)
+            longest = min(2 ** (self._unanswered + self._failed), self._max_refusal_wait)
         else:
-            failures = self._ended_early if answered else self._unanswered
+            failures = self._failed if answered else self._unanswered
             longest = min(2**failures, self._max_wait)
         if answered:
-            self._ended_early += 1
+            self._failed += 1
         else:
             self._unanswered += 1
+        return self._random_wait(longest)
+
+    @staticmethod
+    def _random_wait(longest: float) -> float:
         return random.uniform(MIN_WAIT_SECONDS, longest)  # noqa: S311 - jitter, not cryptography.
 
 
@@ -202,19 +209,21 @@ def _server_name(uri: str) -> str:
 class PubSubClient:
     """Subscribe and publish over a reconnecting WebSocket RPC channel.
 
+    When a connection that worked ends, the client connects again at once, or within a second if
+    the one before it was short too. After failed attempts and refusals it waits longer each time.
     The environment variables WS_PUBSUB_MAX_WAIT_SECONDS and WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS
-    set the longest waits before the client connects again, 10 seconds and 30 seconds after a
-    refusal by default. The client reads them when it starts. Each takes a number from 1 to 3600.
+    set the longest of these waits, 10 seconds and 30 seconds after a refusal by default. The
+    client reads them when it starts. Each takes a number from 1 to 3600.
 
     Args:
         topics: Initial topics to subscribe to on every connection.
         callback: Async handler called with topic and data keyword arguments.
         methods_class: RpcEventClientMethods, a subclass of it, or a factory. It gets this client.
         retry_config: Tenacity options for the attempts to connect, whose last error ends the
-            client. False makes one attempt. Either way the client connects again after the
-            server closes an open connection, after a wait that the environment variables
-            limit. By default they limit every wait, and every failure is retried. An error in the
-            configuration, such as an invalid URI, always ends the client.
+            client. False makes one attempt. Either way the client connects again after an open
+            connection was closed or lost, with the waits above. By default they hold for the
+            attempts too, and every failure is retried. An error in the configuration, such as an
+            invalid URI, always ends the client.
         keep_alive: RPC ping interval in seconds, or zero to disable.
         on_connect: Hooks called with the client and channel after subscription.
         on_disconnect: Hooks called with the channel on disconnection.
@@ -495,7 +504,15 @@ class PubSubClient:
         self._answered = True
         self._ready_event.set()
         callbacks = [partial(self._run_callback, callback) for callback in self._on_connect]
-        await channel.on_handler_event(callbacks, self, channel)
+        try:
+            await channel.on_handler_event(callbacks, self, channel)
+        except Exception:
+            # A callback that uses the server in another way, such as over HTTP, can notice before
+            # this connection does that the server is gone. The ping then raises
+            # RpcChannelClosedException, because the loss and not the callback ended it.
+            with suppress(TimeoutError):
+                await channel.call("_ping_", timeout=LOSS_CHECK_TIMEOUT)
+            raise
 
     async def _subscribe_all(self, channel: RpcChannel) -> None:
         subscribed: set[str] = set()

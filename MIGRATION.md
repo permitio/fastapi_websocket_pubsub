@@ -77,21 +77,22 @@ line without a traceback. It names the exception type and the line of your code 
 
 ## 3. Check how the client connects
 
-- **Waits.** The client waits a random time before it connects again: up to 1 second at first, then
-  up to twice as long after each failure, and 10 seconds at most (120 seconds before 2.0.3). A
-  connection that ends within 60 seconds counts as a failure. Once the server accepted the topics,
-  the attempts that failed before that no longer count (since 2.0.1), unless it then closes with
-  1008 or 1013. Connections that it accepted and that ended within 60 seconds still count, but no
-  longer for the waits after an attempt that the server did not answer (since 2.0.3). When it
-  closes one of them with 1000, 1001 or 1012 after 5 seconds or more, the waits start again from up
-  to 1 second (since 2.0.2). After 1008 or 1013 the client always waits, 30 seconds at most.
-  Version 1.0.1 connected again at once.
+- **Waits after a connection.** When a connection whose topics the server accepted is closed or
+  lost, the client connects again at once, as version 1.0.1 did. Only when two of them in a row
+  ended within 60 seconds, it first waits a random time of up to 1 second. In 2.0.0 to 2.0.2 these
+  waits grew up to 120 seconds.
+- **Waits after a failed attempt.** They are random: up to 1 second at first, then up to twice as
+  long after each failure, and 10 seconds at most. The limit was 120 seconds before 2.0.3, also in
+  1.0.1. The waits start again from up to 1 second once a connection worked.
+- **Waits after a refusal.** After close code 1008 or 1013 the client always waits, 30 seconds at
+  most. Version 1.0.1 connected again at once.
 - **Other limits.** Since 2.0.3 the environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and
   `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` replace the 10 and the 30 seconds. [The README][limits] has
   their range and the effect of a low value.
 - **Refused handshakes.** The client also keeps trying after status 401 or 403, with waits of 30
-  seconds at most (120 seconds before 2.0.3). To end it with the error instead, pass the options of
-  the RPC client. They still retry other failed connections.
+  seconds at most (120 seconds before 2.0.3). Version 1.0.1 tried again without a wait. To end the
+  client with the error instead, pass the options of the RPC client. They still retry other failed
+  connections.
 
   ```python
   from fastapi_websocket_rpc import WebSocketRpcClient
@@ -104,7 +105,7 @@ line without a traceback. It names the exception type and the line of your code 
   the cause of the one from `wait_until_ready()`. Version 1.0.1 tried again forever.
 - **Your own `retry_config`.** When its `stop` condition is met, the error of the last attempt ends
   the client. Version 1.0.1 started over. Its `wait` holds between the attempts to connect, and the
-  limits above for the wait after an open connection ended.
+  waits above after an open connection ended.
 - **Readiness.** The client is ready once the server accepted its topics. If the server refuses
   them, the connection closes and the client tries again after a wait. With `retry_config=False`
   the client ends with `SubscriptionsRefusedError`.

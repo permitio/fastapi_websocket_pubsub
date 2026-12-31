@@ -5,11 +5,16 @@ for changes to Python support and broker dependencies. Dates below are first upl
 
 ## 2.0.3 · 2026-12-31
 
-- The client waits 10 seconds at most before it connects again, after a lost connection and while
-  the server does not answer. In 2.0.2 the limit was 120 seconds. After an outage, a server gets
-  its clients back in less time, so more of them connect at once.
-- An attempt that the server did not answer no longer waits longer because of earlier connections
-  that ended within 60 seconds. Each of the two has its own count.
+- The client connects again at once when a connection whose topics the server accepted is closed or
+  lost, as in 1.0.1. Only when two of them in a row ended within 60 seconds, it first waits up to 1
+  second. In 2.0.2 these waits grew up to 120 seconds. When a server closes, all its clients now try
+  again at the same moment.
+- While the server does not answer, the client waits 10 seconds at most between its attempts. In
+  2.0.2 the limit was 120 seconds. After an outage, a server gets its clients back in less time, so
+  more of them connect at once. The waits start anew after each connection that worked.
+- A connect callback that raises an exception has waits of its own, of 10 seconds at most. If it
+  fails because the connection was lost, for example during a request over HTTP to the same server,
+  the client connects again at once.
 - After a handshake that the server refused with status 401 or 403 the limit is 30 seconds, as after
   close code 1008 or 1013. In 2.0.2 it was 120 seconds.
 - The environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS`
