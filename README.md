@@ -129,7 +129,7 @@ the client's context, starts a task that connects, subscribes to the client's to
 again whenever the connection ends.
 
 - **Lost connections.** Once the server accepted the topics, the client connects again at once
-  when the connection is closed or lost. Only when two such connections in a row ended within 60
+  when the connection is closed or lost. Only when two such connections in a row ended within 5
   seconds, it first waits a random time of up to 1 second. This wait does not grow, however often
   that happens. A server that accepts the topics and then drops every connection at once gets about
   2 attempts per second from each client.
@@ -146,6 +146,8 @@ again whenever the connection ends.
   too, which has no limit otherwise.
 - **Refusals.** When the server refuses the client, with status 401 or 403 or with close code 1008
   (refused) or 1013 (try again later), the waits grow in the same way, with a limit of 5 seconds.
+  Such a close code on a connection that worked for 5 seconds or more, as when a token expires, is
+  an ordinary close: the client asks again at once, and has the waits if the server refuses it.
   After status 401 or 403 the wait counts from the start of the attempt, so the time that the
   server took to refuse it is part of the wait. A random wait of up to 1 second always stays, so
   that clients refused together do not come back together. You can [set each of the two

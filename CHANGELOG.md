@@ -6,7 +6,7 @@ for changes to Python support and broker dependencies. Dates below are first upl
 ## 2.0.3 · 2026-12-31
 
 - The client connects again at once when a connection whose topics the server accepted is closed or
-  lost, as in 1.0.1. Only when two of them in a row ended within 60 seconds, it first waits up to 1
+  lost, as in 1.0.1. Only when two of them in a row ended within 5 seconds, it first waits up to 1
   second. In 2.0.2 these waits grew up to 120 seconds. When a server closes, all its clients now try
   again at the same moment.
 - While the server does not answer, the client waits 10 seconds at most between its attempts. In
@@ -17,7 +17,8 @@ for changes to Python support and broker dependencies. Dates below are first upl
   the client connects again at once.
 - After a refusal the client waits 5 seconds at most, so a client whose token was repaired comes
   back sooner. In 2.0.2 the limit was 120 seconds after a handshake refused with status 401 or 403,
-  and 30 seconds after close code 1008 or 1013.
+  and 30 seconds after close code 1008 or 1013. After a connection that worked for 5 seconds or
+  more, these two codes no longer have a wait, so a client whose token expired asks again at once.
 - After a handshake refused with status 401 or 403 the wait counts from the start of that attempt,
   not from its end, so the time that a server holds its refusal back is part of the wait. A random
   wait of up to 1 second always stays, so that clients refused together do not come back together.

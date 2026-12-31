@@ -30,6 +30,7 @@ from fastapi_websocket_pubsub import (
     SubscriptionsRefusedError,
 )
 from fastapi_websocket_pubsub.exceptions import PubSubClientInvalidStateException
+from fastapi_websocket_pubsub.pub_sub_client import SETTLED_SECONDS
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods, RpcEventServerMethods
 
 if TYPE_CHECKING:
@@ -657,7 +658,7 @@ async def test_connections_that_close_at_once_back_off(
 
 
 @pytest.mark.parametrize("code", [1000, 1008])
-async def test_a_settled_connection_resets_the_backoff(
+async def test_after_a_settled_connection_there_is_no_wait(
     monkeypatch: pytest.MonkeyPatch, code: int
 ) -> None:
     waits = Waits(monkeypatch)
@@ -676,8 +677,7 @@ async def test_a_settled_connection_resets_the_backoff(
         PubSubClient(on_disconnect=[on_disconnect], server_uri=uri),
     ):
         await enough.wait()
-    # A refusal always has a wait: only a normal close reconnects at once.
-    assert set(waits.longest) == (set() if code == 1000 else {1})
+    assert waits.longest == []
 
 
 async def test_the_client_waits_before_it_connects_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -735,13 +735,15 @@ async def test_the_wait_after_a_refused_handshake_counts_from_the_start_of_the_a
     assert waits[: len(expected)] == expected
 
 
-async def test_only_a_connection_that_lasted_resets_the_backoff(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("code", [1008, 1013])
+async def test_a_client_that_is_refused_later_asks_at_once_and_then_backs_off(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, code: int
 ) -> None:
-    waits = Waits(monkeypatch)
-    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.SETTLED_SECONDS", 0.05)
+    """As when its token expires on an open connection. It had waits before it got in too."""
+    caplog.set_level(logging.INFO)
+    clock = Clock(monkeypatch)
     attempts = 0
-    settled = asyncio.Event()
+    expired = asyncio.Event()
 
     def refuse_all_but_the_third(
         connection: "ServerConnection", _request: "Request"
@@ -753,18 +755,19 @@ async def test_only_a_connection_that_lasted_resets_the_backoff(
     async def last(connection: "ServerConnection") -> None:
         call_id = json.loads(await connection.recv())["request"]["call_id"]
         await connection.send(pong(call_id))
-        await settled.wait()
-        # With this code, only the time that the connection lasted resets the backoff.
-        await connection.close(1013, "")
+        await expired.wait()
+        await connection.close(code, "")
 
     async with serve(last, "127.0.0.1", 0, process_request=refuse_all_but_the_third) as server:
         port = next(iter(server.sockets)).getsockname()[1]
         async with PubSubClient(server_uri=f"ws://127.0.0.1:{port}/pubsub") as client:
             await client.wait_until_ready()
-            await asyncio.sleep(0.1)  # At least SETTLED_SECONDS. Longer does no harm.
-            settled.set()
-            await waits.until(5)
-    assert waits.longest[:5] == [1, 2, 1, 2, 4]
+            clock.advance(100)
+            expired.set()
+            await clock.until(7)
+    waits = [line.partition(" again in ")[2] for line in caplog.messages]
+    expected = [1, 2, 0, 1, 2, 4, 5, 5]
+    assert [wait for wait in waits if wait][:8] == [f"{wait:.1f}s" for wait in expected]
 
 
 @pytest.mark.parametrize(
@@ -772,19 +775,22 @@ async def test_only_a_connection_that_lasted_resets_the_backoff(
     # Then the longest wait after each of them, 0 for none.
     ("connections", "expected"),
     [
-        ([(59, 1000, True)] * 4, [0, 1, 1, 1]),
-        ([(59, 1011, True)] * 4, [0, 1, 1, 1]),
-        ([(59, 1012, True)] * 4, [0, 1, 1, 1]),
+        ([(4, 1000, True)] * 4, [0, 1, 1, 1]),
+        ([(4, 1011, True)] * 4, [0, 1, 1, 1]),
+        ([(4, 1012, True)] * 4, [0, 1, 1, 1]),
         # A loss without a close.
-        ([(59, None, True)] * 4, [0, 1, 1, 1]),
-        ([(60, None, True)] * 4, [0, 0, 0, 0]),
-        ([(1, 1012, True), (60, None, True), (1, 1012, True)], [0, 0, 0]),
+        ([(4, None, True)] * 4, [0, 1, 1, 1]),
+        ([(SETTLED_SECONDS, None, True)] * 4, [0, 0, 0, 0]),
+        ([(1, 1012, True), (SETTLED_SECONDS, None, True), (1, 1012, True)], [0, 0, 0]),
         # A refusal.
-        ([(59, 1008, True)] * 4, [1, 2, 4, 5]),
-        ([(59, 1013, True)] * 4, [1, 2, 4, 5]),
+        ([(4, 1008, True)] * 4, [1, 2, 4, 5]),
+        ([(4, 1013, True)] * 4, [1, 2, 4, 5]),
+        # One after a connection that worked for longer is an ordinary close.
+        ([(100, 1008, True), (4, 1008, True), (4, 1008, True)], [0, 1, 2]),
+        ([(100, 1013, True), (4, 1013, True), (4, 1013, True)], [0, 1, 2]),
         # Those without accepted topics grow, and start anew after a served one.
         (
-            [(59, 1011, True)] + ([(5, 1012, False)] * 3 + [(59, 1011, True)]) * 2,
+            [(4, 1011, True)] + ([(100, 1012, False)] * 3 + [(4, 1011, True)]) * 2,
             [0, 1, 2, 4, 1, 1, 2, 4, 1],
         ),
     ],
@@ -908,7 +914,7 @@ async def test_a_callback_that_fails_on_a_settled_connection_still_waits(
 
     async with asyncio.timeout(5), PubSubClient(on_connect=[fail], server_uri=uri):
         await waits.until(3)
-    assert waits.longest[:3] == [1, 1, 1]
+    assert waits.longest[:3] == [1, 2, 4]
 
 
 @pytest.mark.parametrize(
@@ -1555,7 +1561,7 @@ async def server_without_unsubscribe(
     [
         ("", None, 120),
         ("7.5", None, 7.5),
-        # A connection of 60 seconds or more lasted, but one without an answer did not work.
+        # Each of these connections was open for long, but one without an answer did not work.
         ("60", None, 60),
         ("3600", None, 3600),
         # The limit of the application for every call goes first.

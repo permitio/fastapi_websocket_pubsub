@@ -38,8 +38,9 @@ DisconnectCallback = Callable[..., Awaitable[object]]
 # Called with the keyword arguments topic and data.
 TopicCallback = Callable[..., Awaitable[object]]
 
-# A connection that ended sooner is a short one.
-SETTLED_SECONDS = 60
+# A connection that ended sooner is a short one. The waits after those only have to slow down a
+# server that accepts each connection and then dies, which ends them sooner than this.
+SETTLED_SECONDS = 5
 MIN_WAIT_SECONDS = 0.1
 MAX_WAIT_SECONDS = 10
 # After a refusal. A repaired token or key lets the client in again within this time.
@@ -123,7 +124,7 @@ class _Backoff:
     ) -> None:
         self._max_wait = max_wait
         self._max_refusal_wait = max_refusal_wait
-        # Attempts that the server did not answer, and connections that it accepted and then
+        # Attempts that the server did not answer, and connections that it accepted and soon
         # refused, or that an error of the client ended. Each count sets the waits after its own
         # kind. After a refusal both do.
         self._unanswered = 0
@@ -144,8 +145,10 @@ class _Backoff:
         """Return the seconds to wait after a connection, or an attempt, that ended.
 
         There is no wait after a connection that the server served and that a close or a loss
-        ended. Only if the one before it was short too, the client waits up to 1 second. Without
-        that, a server that accepts each connection and then dies would get a tight loop.
+        ended. Only if it and the one before it were short, the client waits up to 1 second.
+        Without that, a server that accepts each connection and then dies would get a tight
+        loop. A close code that refuses the client counts as such only on a short connection.
+        On a longer one, such as when a token expires, it is an ordinary close.
 
         Args:
             lasted: Seconds that the connection was open, 0 if it never was.
@@ -156,16 +159,14 @@ class _Backoff:
             took: Seconds from the start of the attempt to its end.
         """
         refused = handshake_refused or close_code in {POLICY_VIOLATION, TRY_AGAIN_LATER}
-        served = answered and closed and not refused
         short = lasted < SETTLED_SECONDS
-        if answered and not refused:
-            self._unanswered = 0
-        if served or (answered and not short):
+        if answered and closed and not (refused and short):
             self._unanswered = self._failed = 0
-        if served:
             again = short and self._was_short
             self._was_short = short
             return self._random_wait(1) if again else 0
+        if answered and not refused:
+            self._unanswered = 0
         if refused:
             longest = min(2 ** (self._unanswered + self._failed), self._max_refusal_wait)
         else:

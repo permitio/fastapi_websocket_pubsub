@@ -79,14 +79,14 @@ line without a traceback. It names the exception type and the line of your code 
 
 - **Waits after a connection.** When a connection whose topics the server accepted is closed or
   lost, the client connects again at once, as version 1.0.1 did. Only when two of them in a row
-  ended within 60 seconds, it first waits a random time of up to 1 second. In 2.0.0 to 2.0.2 these
+  ended within 5 seconds, it first waits a random time of up to 1 second. In 2.0.0 to 2.0.2 these
   waits grew up to 120 seconds.
 - **Waits after a failed attempt.** They are random: up to 1 second at first, then up to twice as
   long after each failure, and 10 seconds at most. The limit was 120 seconds before 2.0.3, also in
   1.0.1. The waits start again from up to 1 second once a connection worked.
-- **Waits after a refusal.** After close code 1008 or 1013 the client always waits, 5 seconds at
-  most (30 seconds before 2.0.3). Version 1.0.1 connected again at once if the server closed an
-  open connection so.
+- **Waits after a refusal.** After close code 1008 or 1013 the client waits, 5 seconds at most (30
+  seconds before 2.0.3). Since 2.0.3 it connects again at once if the connection had worked for 5
+  seconds or more. Version 1.0.1 did so after each close of an open connection.
 - **Other limits.** Since 2.0.3 the environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and
   `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` replace the 10 and the 5 seconds. [The README][limits] has
   their range and the effect of a low value.

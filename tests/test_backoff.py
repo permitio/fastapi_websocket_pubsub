@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from fastapi_websocket_pubsub.pub_sub_client import _Backoff
+from fastapi_websocket_pubsub.pub_sub_client import SETTLED_SECONDS, _Backoff
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -26,11 +26,12 @@ class End:
     took: float = 0
 
 
+JUST_SHORT = SETTLED_SECONDS - 0.1
 NO_ANSWER = End()
 CLOSED_BEFORE_THE_ANSWER = End(lasted=0.2, code=1006, closed=True)
 REFUSED_HANDSHAKE = End(handshake_refused=True)
 LOST = End(lasted=0.2, code=1006, answered=True, closed=True)
-LOST_AFTER_A_MINUTE = replace(LOST, lasted=60)
+LOST_LATER = replace(LOST, lasted=SETTLED_SECONDS)
 FAILED_CALLBACK = End(lasted=0.2, code=1011, answered=True)
 REFUSALS = [
     End(lasted=0.2, code=1008, answered=True, closed=True),
@@ -71,7 +72,7 @@ def drawn(monkeypatch: pytest.MonkeyPatch) -> list[tuple[float, float]]:
     return ranges
 
 
-@pytest.mark.parametrize("lasted", [0, 0.2, 5, 59.9, 60, 3600])
+@pytest.mark.parametrize("lasted", [0, 0.2, JUST_SHORT, SETTLED_SECONDS, 3600])
 @pytest.mark.parametrize("code", [None, 1000, 1001, 1006, 1011, 1012])
 def test_there_is_no_wait_after_a_served_connection(lasted: float, code: int | None) -> None:
     served = End(lasted=lasted, code=code, answered=True, closed=True)
@@ -84,10 +85,10 @@ def test_there_is_no_wait_after_a_served_connection(lasted: float, code: int | N
     "ends",
     [
         [LOST],
-        [replace(LOST, lasted=59.9)],
+        [replace(LOST, lasted=JUST_SHORT)],
         [replace(LOST, code=1012)],
         # Whatever closed them, they are short ones in a row.
-        [LOST, replace(LOST, lasted=30, code=1011), replace(LOST, code=None)],
+        [LOST, replace(LOST, lasted=JUST_SHORT, code=1011), replace(LOST, code=None)],
     ],
 )
 def test_short_connections_in_a_row_wait_one_second_at_most(
@@ -97,9 +98,18 @@ def test_short_connections_in_a_row_wait_one_second_at_most(
     assert drawn == [(0.1, 1)] * 24
 
 
-def test_a_connection_of_a_minute_ends_the_row_of_short_ones() -> None:
-    assert waits_after([LOST_AFTER_A_MINUTE] * 3) == [0, 0, 0]
-    assert waits_after([LOST, LOST, LOST_AFTER_A_MINUTE, LOST, LOST]) == [0, 1, 0, 0, 1]
+def test_a_longer_connection_ends_the_row_of_short_ones() -> None:
+    assert waits_after([LOST_LATER] * 3) == [0, 0, 0]
+    assert waits_after([LOST, LOST, LOST_LATER, LOST, LOST]) == [0, 1, 0, 0, 1]
+
+
+@pytest.mark.parametrize(("apart", "waits"), [(3, [0] + [1] * 9), (10, [0] * 10), (30, [0] * 10)])
+def test_only_losses_within_seconds_of_each_other_have_a_wait(
+    apart: float, waits: list[float], drawn: list[tuple[float, float]]
+) -> None:
+    # As while the servers behind one address are replaced one after the other.
+    assert waits_after([replace(LOST, lasted=apart)] * 10) == waits
+    assert drawn == [(0.1, 1)] * waits.count(1)
 
 
 @pytest.mark.parametrize("failure", FAILURES)
@@ -122,7 +132,7 @@ def test_a_client_without_an_answer_waits_ten_seconds_at_most(ends: list[End]) -
     outage = list(islice(cycle(ends), 8))
     assert waits_after(outage) == waits
     # Each outage starts anew once the server served the client.
-    assert waits_after([*outage, LOST, *outage, LOST_AFTER_A_MINUTE, *outage]) == [
+    assert waits_after([*outage, LOST, *outage, LOST_LATER, *outage]) == [
         *waits,
         0,
         *waits,
@@ -145,12 +155,12 @@ def test_a_long_wait_for_the_answer_does_not_start_the_waits_anew() -> None:
     assert waits_after([refused_late] * 5) == [1, 2, 4, 5, 5]
 
 
-def test_errors_of_the_client_wait_ten_seconds_at_most() -> None:
-    assert waits_after([FAILED_CALLBACK] * 7) == [1, 2, 4, 8, 10, 10, 10]
-    # They have a wait after a minute too, but the ones before it no longer count.
-    failed_late = replace(FAILED_CALLBACK, lasted=60)
-    assert waits_after([FAILED_CALLBACK] * 3 + [failed_late] * 2) == [1, 2, 4, 1, 1]
-    assert waits_after([FAILED_CALLBACK] * 3 + [LOST, FAILED_CALLBACK]) == [1, 2, 4, 0, 1]
+@pytest.mark.parametrize("lasted", [0.2, SETTLED_SECONDS, 3600])
+def test_errors_of_the_client_wait_ten_seconds_at_most(lasted: float) -> None:
+    # However long a connect callback took to fail: a slow server is not asked more often.
+    failed = replace(FAILED_CALLBACK, lasted=lasted)
+    assert waits_after([failed] * 7) == [1, 2, 4, 8, 10, 10, 10]
+    assert waits_after([failed] * 3 + [LOST, failed]) == [1, 2, 4, 0, 1]
 
 
 def test_errors_of_the_client_and_missing_answers_have_their_own_counts() -> None:
@@ -212,10 +222,24 @@ def test_a_refusal_counts_the_failures_of_both_kinds(refusal: End) -> None:
     assert waits_after([refusal] * 4 + [LOST, LOST, refusal, refusal])[-2:] == [1, 2]
 
 
+@pytest.mark.parametrize("lasted", [SETTLED_SECONDS, 100])
 @pytest.mark.parametrize("code", [1008, 1013])
-def test_a_refusal_after_a_minute_still_has_a_wait(code: int) -> None:
-    refusal = End(lasted=60, code=code, answered=True, closed=True)
-    assert waits_after([FAILED_CALLBACK] * 3 + [refusal, refusal]) == [1, 2, 4, 1, 1]
+def test_a_refusal_after_a_longer_connection_is_an_ordinary_close(code: int, lasted: float) -> None:
+    later = End(lasted=lasted, code=code, answered=True, closed=True)
+    assert waits_after([later] * 3) == [0, 0, 0]
+    assert waits_after([FAILED_CALLBACK, NO_ANSWER, later, NO_ANSWER]) == [1, 1, 0, 1]
+    # The next ones have the usual waits, if they come soon after the client connected.
+    soon = replace(later, lasted=JUST_SHORT)
+    assert waits_after([later, soon, soon, soon, soon]) == [0, 1, 2, 4, 5]
+
+
+def test_a_token_that_expires_on_an_open_connection_is_refused_with_the_usual_waits() -> None:
+    expired = End(lasted=3600, code=1008, answered=True, closed=True)
+    assert waits_after([expired] + [REFUSED_HANDSHAKE] * 5) == [0, 1, 2, 4, 5, 5]
+    # Without a connection that worked in between, there is a wait each time.
+    assert waits_after([replace(expired, answered=False)] * 5) == [1, 2, 4, 5, 5]
+    failed = replace(FAILED_CALLBACK, lasted=3600, code=1008)
+    assert waits_after([failed] * 5) == [1, 2, 4, 5, 5]
 
 
 @pytest.mark.parametrize(
@@ -245,7 +269,7 @@ def test_every_wait_is_within_the_limit_of_its_kind(drawn: list[tuple[float, flo
     backoff = _Backoff(max_refusal_wait=30)
     for _ in range(20_000):
         end = End(
-            lasted=order.choice([0.2, 5, 59.9, 60, 3600]),
+            lasted=order.choice([0.2, JUST_SHORT, SETTLED_SECONDS, 3600]),
             code=order.choice([None, 1000, 1001, 1006, 1008, 1011, 1012, 1013]),
             answered=order.choice([True, False]),
             closed=order.choice([True, False]),
@@ -253,7 +277,8 @@ def test_every_wait_is_within_the_limit_of_its_kind(drawn: list[tuple[float, flo
         end = order.choice([end, NO_ANSWER, REFUSED_HANDSHAKE, FAILED_CALLBACK])
         drawn.clear()
         wait = wait_after(backoff, end)
-        if end.handshake_refused or end.code in {1008, 1013}:
+        refused = end.handshake_refused or end.code in {1008, 1013}
+        if refused and not (end.answered and end.closed and end.lasted >= SETTLED_SECONDS):
             kind = "refused"
         elif not end.answered:
             kind = "no answer"
