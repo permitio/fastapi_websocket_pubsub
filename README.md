@@ -130,7 +130,9 @@ again whenever the connection ends.
 
 - **Lost connections.** Once the server accepted the topics, the client connects again at once
   when the connection is closed or lost. Only when two such connections in a row ended within 60
-  seconds, it first waits a random time of up to 1 second.
+  seconds, it first waits a random time of up to 1 second. This wait does not grow, however often
+  that happens. A server that accepts the topics and then drops every connection at once gets about
+  2 attempts per second from each client.
 - **Failed attempts.** The client retries every failure, including a refused handshake. It waits a
   random time of up to 1 second, then up to twice as long after each failure, with a limit of 10
   seconds. The waits start again from up to 1 second once a connection worked. A connect callback
