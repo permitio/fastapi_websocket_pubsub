@@ -3,6 +3,16 @@
 See the [PyPI release history][history] for distributions and [the migration guide][migration]
 for changes to Python support and broker dependencies. Dates below are first upload dates.
 
+## 2.0.3 · 2026-12-31
+
+- The client waits 10 seconds at most before it connects again, after a lost connection and while
+  the server does not answer. In 2.0.2 the limit was 120 seconds. After an outage, a server gets
+  its clients back in less time, so more of them connect at once.
+- An attempt that the server did not answer no longer waits longer because of earlier connections
+  that ended within 60 seconds. Each of the two has its own count.
+- After a handshake that the server refused with status 401 or 403 the limit is 30 seconds, as after
+  close code 1008 or 1013. In 2.0.2 it was 120 seconds.
+
 ## 2.0.2 · 2026-12-30
 
 - The client connects again within a second after a server that accepted its topics closed the

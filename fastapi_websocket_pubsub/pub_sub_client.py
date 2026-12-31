@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from functools import partial
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 from urllib.parse import urlsplit
 
@@ -42,11 +43,13 @@ SETTLED_SECONDS = 60
 # again from its first wait. A server that is replaced closes so.
 SERVED_SECONDS = 5
 MIN_WAIT_SECONDS = 0.1
-MAX_WAIT_SECONDS = 120
+MAX_WAIT_SECONDS = 10
+# After a refusal, which the next attempt will most likely meet too.
 MAX_REFUSAL_WAIT_SECONDS = 30
 UNSUBSCRIBE_TIMEOUT = 30
 POLICY_VIOLATION = 1008
 TRY_AGAIN_LATER = 1013
+REFUSED_HANDSHAKES = frozenset({HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN})
 # Normal closure, going away and service restart.
 ORDERLY_CLOSES = frozenset({1000, 1001, 1012})
 ALREADY_RUNNING = "Client already running"
@@ -78,11 +81,18 @@ class _Backoff:
 
     def __init__(self) -> None:
         # Attempts that the server did not answer, and connections that ended early after it did.
+        # Each count sets the waits after its own kind. After a refusal both do.
         self._unanswered = 0
         self._ended_early = 0
 
     def next_wait(
-        self, lasted: float, close_code: int | None, *, answered: bool, closed: bool
+        self,
+        lasted: float,
+        close_code: int | None,
+        *,
+        answered: bool,
+        closed: bool,
+        handshake_refused: bool,
     ) -> float:
         """Return the seconds to wait after a connection, or an attempt, that ended.
 
@@ -93,8 +103,9 @@ class _Backoff:
                 failed before it did were an outage, which is over, and no longer count,
                 unless the close code is a refusal.
             closed: Whether a close ended it, and not another error.
+            handshake_refused: Whether the server refused the client before a connection opened.
         """
-        refused = close_code in {POLICY_VIOLATION, TRY_AGAIN_LATER}
+        refused = handshake_refused or close_code in {POLICY_VIOLATION, TRY_AGAIN_LATER}
         if answered and not refused:
             self._unanswered = 0
             if lasted >= SERVED_SECONDS and close_code in ORDERLY_CLOSES:
@@ -103,8 +114,11 @@ class _Backoff:
             self._unanswered = self._ended_early = 0
             if closed and not refused:
                 return 0
-        failures = self._unanswered + self._ended_early
-        longest = min(2**failures, MAX_REFUSAL_WAIT_SECONDS if refused else MAX_WAIT_SECONDS)
+        if refused:
+            longest = min(2 ** (self._unanswered + self._ended_early), MAX_REFUSAL_WAIT_SECONDS)
+        else:
+            failures = self._ended_early if answered else self._unanswered
+            longest = min(2**failures, MAX_WAIT_SECONDS)
         if answered:
             self._ended_early += 1
         else:
@@ -153,8 +167,9 @@ class PubSubClient:
         retry_config: Tenacity options for the attempts to connect, whose last error ends the
             client. False makes one attempt. Either way the client connects again after the
             server closes an open connection. By default every failure is retried, with a
-            random wait that grows up to 120 seconds. An error in the configuration, such as an
-            invalid URI, always ends the client.
+            random wait that grows up to 10 seconds, or up to 30 seconds while the server refuses
+            the client. An error in the configuration, such as an invalid URI, always ends the
+            client.
         keep_alive: RPC ping interval in seconds, or zero to disable.
         on_connect: Hooks called with the client and channel after subscription.
         on_disconnect: Hooks called with the channel on disconnection.
@@ -360,7 +375,11 @@ class PubSubClient:
                 error = failure
             closed = error is None or isinstance(error, RpcChannelClosedException)
             wait = backoff.next_wait(
-                self._lasted(), self._close_code(client), answered=self._answered, closed=closed
+                self._lasted(),
+                self._close_code(client),
+                answered=self._answered,
+                closed=closed,
+                handshake_refused=self._handshake_refused(error),
             )
             # The RPC client has logged the reason.
             get_logger("PubSubClient").info(
@@ -406,6 +425,15 @@ class PubSubClient:
             return client.channel.close_code
         except RuntimeError:  # The handshake failed.
             return None
+
+    def _handshake_refused(self, error: Exception | None) -> bool:
+        """Return whether the server answered the handshake with status 401 or 403."""
+        # Later errors can be those of a connect callback, which may have a status of their own.
+        if self._opened_at is not None:
+            return False
+        # The error of websockets has the response, and the one of websocket-client the status.
+        status = getattr(getattr(error, "response", error), "status_code", None)
+        return status in REFUSED_HANDSHAKES
 
     async def _primary_on_connect(self, channel: RpcChannel) -> None:
         self._opened_at = asyncio.get_running_loop().time()
