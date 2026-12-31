@@ -131,7 +131,7 @@ again whenever the connection ends.
 - **Failures.** The client retries every failure, including a refused handshake. It waits a random
   time of up to 1 second, then up to twice as long after each failure, with a limit of 10 seconds.
   When the server refuses the client, with status 401 or 403 or with close code 1008 (refused) or
-  1013 (try again later), the limit is 30 seconds.
+  1013 (try again later), the limit is 30 seconds. You can [set other limits][limits].
   A connection that lasted 60 seconds resets the wait. After it, the client reconnects at
   once, also when the connection was lost. After 1008, 1013 or a failed connect callback it waits.
   Once the server accepted the topics, the attempts that failed before that no longer count, unless
@@ -152,6 +152,26 @@ again whenever the connection ends.
 - **Connect callbacks.** The client is ready once the server accepts its topics. Then the
   `on_connect` callbacks run. The client cancels them if the connection closes, and connects
   again if one of them raises an exception.
+
+### Limit the waits
+
+Two environment variables set the longest waits before the client connects again. Each client reads
+them when it starts, and logs both limits in one line of level `INFO`.
+
+| Variable | Default | Range | Longest wait in seconds |
+| --- | --- | --- | --- |
+| `WS_PUBSUB_MAX_WAIT_SECONDS` | 10 | 1 to 3600 | After a lost connection, and while the server does not answer |
+| `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` | 30 | 1 to 3600 | After a refusal: status 401 or 403, or close code 1008 or 1013 |
+
+- **Growth.** A limit only ends the growth of the waits. With 20 they go up to 1, 2, 4, 8, 16 and
+  then 20 seconds.
+- **Values.** Fractions such as `7.5` are allowed, and neither limit depends on the other. An empty
+  variable counts as unset. For any other value the client logs a warning and uses the default.
+- **Low values.** With a low limit, all clients of a server come back at almost the same moment
+  after an outage.
+- **Your own retries.** With `retry_config`, your Tenacity options set the waits between the
+  attempts to connect, also after a refused handshake or refused topics. The variables then hold
+  only for the wait after an open connection ended.
 
 ## Configure a server
 
@@ -328,6 +348,7 @@ For development, publishing and upgrades, see [Contributing][contributing],
 [the changelog][changes] and [the migration guide][migration].
 Report vulnerabilities [privately][security]. This project uses the [MIT license][license].
 
+[limits]: #limit-the-waits
 [refuse]: #refuse-topics
 [custom]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/tests/custom_server.py
 [ci]: https://github.com/permitio/fastapi_websocket_pubsub/actions/workflows/tests.yml

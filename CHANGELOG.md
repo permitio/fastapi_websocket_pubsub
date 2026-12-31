@@ -12,6 +12,10 @@ for changes to Python support and broker dependencies. Dates below are first upl
   that ended within 60 seconds. Each of the two has its own count.
 - After a handshake that the server refused with status 401 or 403 the limit is 30 seconds, as after
   close code 1008 or 1013. In 2.0.2 it was 120 seconds.
+- The environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS`
+  set other limits than these 10 and 30 seconds, from 1 to 3600. A client reads them when it starts
+  and logs both limits. A low limit brings all clients back at almost the same moment after an
+  outage.
 
 ## 2.0.2 · 2026-12-30
 

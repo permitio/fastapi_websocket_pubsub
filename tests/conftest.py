@@ -25,6 +25,13 @@ async def _no_leftovers() -> "AsyncIterator[None]":
     assert not errors
 
 
+@pytest.fixture(autouse=True)
+def _default_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the variables of the developer's own environment out of the tests."""
+    monkeypatch.delenv("WS_PUBSUB_MAX_WAIT_SECONDS", raising=False)
+    monkeypatch.delenv("WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS", raising=False)
+
+
 @pytest.fixture
 def app() -> FastAPI:
     return FastAPI()

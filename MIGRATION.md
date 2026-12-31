@@ -86,6 +86,9 @@ line without a traceback. It names the exception type and the line of your code 
   closes one of them with 1000, 1001 or 1012 after 5 seconds or more, the waits start again from up
   to 1 second (since 2.0.2). After 1008 or 1013 the client always waits, 30 seconds at most.
   Version 1.0.1 connected again at once.
+- **Other limits.** Since 2.0.3 the environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and
+  `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` replace the 10 and the 30 seconds. [The README][limits] has
+  their range and the effect of a low value.
 - **Refused handshakes.** The client also keeps trying after status 401 or 403, with waits of 30
   seconds at most (120 seconds before 2.0.3). To end it with the error instead, pass the options of
   the RPC client. They still retry other failed connections.
@@ -100,7 +103,8 @@ line without a traceback. It names the exception type and the line of your code 
   `extra_headers`, or a missing extra ends the client at once. `run()` raises the error, and it is
   the cause of the one from `wait_until_ready()`. Version 1.0.1 tried again forever.
 - **Your own `retry_config`.** When its `stop` condition is met, the error of the last attempt ends
-  the client. Version 1.0.1 started over.
+  the client. Version 1.0.1 started over. Its `wait` holds between the attempts to connect, and the
+  limits above for the wait after an open connection ended.
 - **Readiness.** The client is ready once the server accepted its topics. If the server refuses
   them, the connection closes and the client tries again after a wait. With `retry_config=False`
   the client ends with `SubscriptionsRefusedError`.
@@ -264,6 +268,7 @@ Payload logs moved to debug level. Use a synthetic event in tests and avoid enab
 on sensitive topics.
 
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
+[limits]: README.md#limit-the-waits
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
 [skill2]: skills/fastapi-websocket-pubsub-2-migration/SKILL.md
 [rpc]: https://github.com/permitio/fastapi_websocket_rpc/blob/master/MIGRATION.md

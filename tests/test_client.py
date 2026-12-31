@@ -477,11 +477,13 @@ class Waits:
     """Record the longest wait allowed before each attempt, and do not wait."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.shortest: set[float] = set()
         self.longest: list[float] = []
         self._changed = asyncio.Event()
         monkeypatch.setattr("random.uniform", self._record)
 
-    def _record(self, _shortest: float, longest: float) -> float:
+    def _record(self, shortest: float, longest: float) -> float:
+        self.shortest.add(shortest)
         self.longest.append(longest)
         self._changed.set()
         return 0
@@ -848,6 +850,191 @@ async def test_a_connect_callback_that_fails_backs_off(
         await waits.until(6)
     assert waits.longest[:6] == [1, 2, 4, 8, 10, 10]
     assert any(type(error).__name__ in message for message in warnings(caplog))
+
+
+MAX_WAIT = "WS_PUBSUB_MAX_WAIT_SECONDS"
+MAX_REFUSAL_WAIT = "WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS"
+DEFAULT_WAITS = [1, 2, 4, 8, 10, 10, 10]
+DEFAULT_REFUSAL_WAITS = [1, 2, 4, 8, 16, 30, 30]
+DOUBLED_UP_TO_AN_HOUR = [2**failures for failures in range(12)] + [3600, 3600]
+
+
+async def waits_of_a_client(waits: Waits, status: HTTPStatus, count: int) -> list[float]:
+    """Start a client whose handshakes all end with the status, and list its first waits."""
+    waits.longest.clear()
+    async with refusing_server(status) as (uri, _attempts), PubSubClient(server_uri=uri):
+        await waits.until(count)
+    return waits.longest[:count]
+
+
+@pytest.mark.parametrize(
+    ("variables", "expected", "expected_after_refusals"),
+    [
+        ({}, DEFAULT_WAITS, DEFAULT_REFUSAL_WAITS),
+        ({MAX_WAIT: "20"}, [1, 2, 4, 8, 16, 20, 20], DEFAULT_REFUSAL_WAITS),
+        # A limit after refusals that is lower than the other one is taken too.
+        ({MAX_REFUSAL_WAIT: "5"}, DEFAULT_WAITS, [1, 2, 4, 5, 5, 5, 5]),
+        (
+            {MAX_WAIT: "7.5", MAX_REFUSAL_WAIT: "60"},
+            [1, 2, 4, 7.5, 7.5],
+            [1, 2, 4, 8, 16, 32, 60, 60],
+        ),
+        ({MAX_WAIT: "1", MAX_REFUSAL_WAIT: "1"}, [1, 1, 1, 1], [1, 1, 1, 1]),
+        (
+            {MAX_WAIT: "3600", MAX_REFUSAL_WAIT: "3600"},
+            DOUBLED_UP_TO_AN_HOUR,
+            DOUBLED_UP_TO_AN_HOUR,
+        ),
+        # Empty ones are unset.
+        ({MAX_WAIT: "", MAX_REFUSAL_WAIT: " "}, DEFAULT_WAITS, DEFAULT_REFUSAL_WAITS),
+    ],
+)
+async def test_the_environment_sets_the_longest_waits(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    variables: dict[str, str],
+    expected: list[float],
+    expected_after_refusals: list[float],
+) -> None:
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    waits = Waits(monkeypatch)
+    unavailable, forbidden = HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.FORBIDDEN
+    assert await waits_of_a_client(waits, unavailable, len(expected)) == expected
+    assert (
+        await waits_of_a_client(waits, forbidden, len(expected_after_refusals))
+        == expected_after_refusals
+    )
+    assert waits.shortest == {0.1}
+    assert not any("WS_PUBSUB" in message for message in warnings(caplog))
+
+
+def mistake(name: str, default: int) -> str:
+    return f"{name} must be a number of seconds from 1 to 3600. Using the default of {default}"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # The first one stands for a secret in the wrong variable. No log line may contain it.
+        *("hunter2", "10s", "7,5", "0x10", "nan", "inf", "-inf", "1e999"),
+        *("0", "-0", "-5", "0.5", "0.999", "3600.001", "10000"),
+    ],
+)
+async def test_a_mistake_in_a_variable_keeps_the_default(
+    app: "FastAPI",
+    uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    PubSubEndpoint().register_route(app)
+    monkeypatch.setenv(MAX_WAIT, value)
+    monkeypatch.setenv(MAX_REFUSAL_WAIT, value)
+    waits = Waits(monkeypatch)
+    async with asyncio.timeout(SOON), PubSubClient(server_uri=uri) as client:
+        await client.wait_until_ready()
+    assert warnings(caplog) == [mistake(MAX_WAIT, 10), mistake(MAX_REFUSAL_WAIT, 30)]
+    unavailable, forbidden = HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.FORBIDDEN
+    assert await waits_of_a_client(waits, unavailable, 7) == DEFAULT_WAITS
+    assert await waits_of_a_client(waits, forbidden, 7) == DEFAULT_REFUSAL_WAITS
+    assert waits.shortest == {0.1}
+
+
+async def test_a_mistake_in_one_variable_leaves_the_other(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(MAX_WAIT, "0")
+    monkeypatch.setenv(MAX_REFUSAL_WAIT, "5")
+    waits = Waits(monkeypatch)
+    assert await waits_of_a_client(waits, HTTPStatus.FORBIDDEN, 5) == [1, 2, 4, 5, 5]
+    mistakes = [message for message in warnings(caplog) if "WS_PUBSUB" in message]
+    # One for the client, however often it connects.
+    assert mistakes == [mistake(MAX_WAIT, 10)]
+
+
+@pytest.mark.parametrize("same_client", [True, False])
+async def test_a_client_reads_the_variables_when_it_starts(
+    monkeypatch: pytest.MonkeyPatch, *, same_client: bool
+) -> None:
+    waits = Waits(monkeypatch)
+    client = PubSubClient()
+    monkeypatch.setenv(MAX_WAIT, "2")
+    async with refusing_server(HTTPStatus.SERVICE_UNAVAILABLE) as (uri, _attempts):
+        client.start_client(uri)
+        await waits.until(3)
+        monkeypatch.setenv(MAX_WAIT, "4")
+        await waits.until(len(waits.longest) + 3)
+        await client.disconnect()
+        assert waits.longest[:2] == [1, 2]
+        assert set(waits.longest[2:]) == {2}
+        waits.longest.clear()
+        if not same_client:
+            client = PubSubClient()
+        client.start_client(uri)
+        await waits.until(5)
+        await client.disconnect()
+    assert waits.longest[:5] == [1, 2, 4, 4, 4]
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (1011, [1, 2, 2, 2]),
+        (1008, [1, 2, 4, 4]),
+    ],
+)
+@pytest.mark.parametrize("retried", [True, False])
+async def test_own_retry_options_leave_the_limits_after_an_open_connection(
+    monkeypatch: pytest.MonkeyPatch, *, code: int, expected: list[float], retried: bool
+) -> None:
+    monkeypatch.setenv(MAX_WAIT, "2")
+    monkeypatch.setenv(MAX_REFUSAL_WAIT, "4")
+    waits = Waits(monkeypatch)
+    own_waits: list[int] = []
+    opened = asyncio.Event()
+    read = WebSocketRpcClient.wait_on_reader
+
+    async def wait_on_reader(client: WebSocketRpcClient) -> None:
+        opened.set()
+        await read(client)
+
+    # The client calls it once the attempt to connect has succeeded.
+    monkeypatch.setattr(WebSocketRpcClient, "wait_on_reader", wait_on_reader)
+
+    def own_wait(_attempt: object) -> float:
+        # List how many connections ended before it.
+        own_waits.append(len(waits.longest))
+        return 0
+
+    attempts = 0
+
+    def refuse_two_of_three(
+        connection: "ServerConnection", _request: "Request"
+    ) -> "Response | None":
+        nonlocal attempts
+        attempts += 1
+        if not retried or attempts % 3 == 0:
+            return None
+        return connection.respond(HTTPStatus.FORBIDDEN, "")
+
+    async def close_once_open(connection: "ServerConnection") -> None:
+        call_id = json.loads(await connection.recv())["request"]["call_id"]
+        await connection.send(pong(call_id))
+        await opened.wait()
+        opened.clear()
+        await connection.close(code, "")
+
+    async with serve(close_once_open, "127.0.0.1", 0, process_request=refuse_two_of_three) as (
+        server
+    ):
+        port = next(iter(server.sockets)).getsockname()[1]
+        config: dict[str, object] | Literal[False] = {"wait": own_wait} if retried else False
+        client = PubSubClient(retry_config=config, server_uri=f"ws://127.0.0.1:{port}/pubsub")
+        async with client:
+            await waits.until(4)
+    assert waits.longest[:4] == expected
+    assert own_waits[:8] == ([0, 0, 1, 1, 2, 2, 3, 3] if retried else [])
 
 
 async def test_an_ended_connection_is_logged_with_host_and_port(
@@ -1243,6 +1430,7 @@ async def test_a_started_client_that_ends_for_good_logs_an_error(
 async def test_each_connection_is_logged(
     app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    monkeypatch.setenv(MAX_WAIT, "7.5")
     Waits(monkeypatch)
     caplog.set_level(logging.INFO, "fastapi_ws_rpc.pubsub.PubSubClient")
     channels: asyncio.Queue[RpcChannel] = asyncio.Queue()
@@ -1258,6 +1446,8 @@ async def test_each_connection_is_logged(
         record.getMessage() for record in caplog.records if record.name.endswith(".PubSubClient")
     ]
     assert lines == [
+        # Once for the client, and not again when it reconnects.
+        "The client waits 7.5s at most to connect again, and 30s after a refusal",
         f"Connected to {server}",
         f"Connecting to {server} again in 0.0s",
         f"Connected to {server}",

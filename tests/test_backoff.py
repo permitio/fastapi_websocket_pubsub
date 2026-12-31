@@ -111,6 +111,14 @@ def test_a_refused_client_waits_thirty_seconds_at_most(refusal: End) -> None:
 
 
 @pytest.mark.parametrize("refusal", REFUSALS)
+def test_other_limits_end_the_same_growth(refusal: End) -> None:
+    backoff = _Backoff(max_wait=20, max_refusal_wait=7.5)
+    assert [wait_after(backoff, LOST) for _ in range(7)] == [1, 2, 4, 8, 16, 20, 20]
+    assert [wait_after(backoff, NO_ANSWER) for _ in range(7)] == [1, 2, 4, 8, 16, 20, 20]
+    assert wait_after(backoff, refusal) == 7.5
+
+
+@pytest.mark.parametrize("refusal", REFUSALS)
 def test_a_refusal_counts_the_failures_of_both_kinds(refusal: End) -> None:
     assert waits_after([LOST, LOST, NO_ANSWER, refusal])[-1] == 8
     assert waits_after([NO_ANSWER, NO_ANSWER, refusal])[-1] == 4

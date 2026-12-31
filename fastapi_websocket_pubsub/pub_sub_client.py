@@ -1,4 +1,6 @@
 import asyncio
+import math
+import os
 import random
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
@@ -46,6 +48,13 @@ MIN_WAIT_SECONDS = 0.1
 MAX_WAIT_SECONDS = 10
 # After a refusal, which the next attempt will most likely meet too.
 MAX_REFUSAL_WAIT_SECONDS = 30
+# Environment variables that replace the two limits above.
+MAX_WAIT_VARIABLE = "WS_PUBSUB_MAX_WAIT_SECONDS"
+MAX_REFUSAL_WAIT_VARIABLE = "WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS"
+# The first wait goes up to 1 second. A lower limit would bring all clients back at once.
+LOWEST_LIMIT_SECONDS = 1
+# A higher one, such as a value meant as milliseconds, would keep a client away for hours.
+HIGHEST_LIMIT_SECONDS = 3600
 UNSUBSCRIBE_TIMEOUT = 30
 POLICY_VIOLATION = 1008
 TRY_AGAIN_LATER = 1013
@@ -76,10 +85,43 @@ class _Completed:
         yield from ()
 
 
-class _Backoff:
-    """Decide how long the client waits before it connects again."""
+def _limit_from_environment(variable: str, default: float) -> float:
+    """Return the seconds that an environment variable sets, or else the default.
 
-    def __init__(self) -> None:
+    An empty variable counts as unset. A mistake is logged, and must neither stop the client nor
+    take away its waits.
+    """
+    text = os.environ.get(variable, "").strip()
+    if not text:
+        return default
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = math.nan  # It is in no range.
+    if LOWEST_LIMIT_SECONDS <= seconds <= HIGHEST_LIMIT_SECONDS:
+        return seconds
+    get_logger("PubSubClient").warning(
+        f"{variable} must be a number of seconds from {LOWEST_LIMIT_SECONDS} to "
+        f"{HIGHEST_LIMIT_SECONDS}. Using the default of {default:g}"
+    )
+    return default
+
+
+class _Backoff:
+    """Decide how long the client waits before it connects again.
+
+    Args:
+        max_wait: Longest wait in seconds, except after a refusal.
+        max_refusal_wait: Longest wait after a refusal.
+    """
+
+    def __init__(
+        self,
+        max_wait: float = MAX_WAIT_SECONDS,
+        max_refusal_wait: float = MAX_REFUSAL_WAIT_SECONDS,
+    ) -> None:
+        self._max_wait = max_wait
+        self._max_refusal_wait = max_refusal_wait
         # Attempts that the server did not answer, and connections that ended early after it did.
         # Each count sets the waits after its own kind. After a refusal both do.
         self._unanswered = 0
@@ -115,10 +157,10 @@ class _Backoff:
             if closed and not refused:
                 return 0
         if refused:
-            longest = min(2 ** (self._unanswered + self._ended_early), MAX_REFUSAL_WAIT_SECONDS)
+            longest = min(2 ** (self._unanswered + self._ended_early), self._max_refusal_wait)
         else:
             failures = self._ended_early if answered else self._unanswered
-            longest = min(2**failures, MAX_WAIT_SECONDS)
+            longest = min(2**failures, self._max_wait)
         if answered:
             self._ended_early += 1
         else:
@@ -160,16 +202,19 @@ def _server_name(uri: str) -> str:
 class PubSubClient:
     """Subscribe and publish over a reconnecting WebSocket RPC channel.
 
+    The environment variables WS_PUBSUB_MAX_WAIT_SECONDS and WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS
+    set the longest waits before the client connects again, 10 seconds and 30 seconds after a
+    refusal by default. The client reads them when it starts. Each takes a number from 1 to 3600.
+
     Args:
         topics: Initial topics to subscribe to on every connection.
         callback: Async handler called with topic and data keyword arguments.
         methods_class: RpcEventClientMethods, a subclass of it, or a factory. It gets this client.
         retry_config: Tenacity options for the attempts to connect, whose last error ends the
             client. False makes one attempt. Either way the client connects again after the
-            server closes an open connection. By default every failure is retried, with a
-            random wait that grows up to 10 seconds, or up to 30 seconds while the server refuses
-            the client. An error in the configuration, such as an invalid URI, always ends the
-            client.
+            server closes an open connection, after a wait that the environment variables
+            limit. By default they limit every wait, and every failure is retried. An error in the
+            configuration, such as an invalid URI, always ends the client.
         keep_alive: RPC ping interval in seconds, or zero to disable.
         on_connect: Hooks called with the client and channel after subscription.
         on_disconnect: Hooks called with the channel on disconnection.
@@ -337,7 +382,15 @@ class PubSubClient:
             await asyncio.gather(connections, stopped, return_exceptions=True)
 
     async def _reconnect(self, uri: str, *, wait_on_reader: bool) -> None:
-        backoff = _Backoff()
+        max_wait = _limit_from_environment(MAX_WAIT_VARIABLE, MAX_WAIT_SECONDS)
+        max_refusal_wait = _limit_from_environment(
+            MAX_REFUSAL_WAIT_VARIABLE, MAX_REFUSAL_WAIT_SECONDS
+        )
+        get_logger("PubSubClient").info(
+            f"The client waits {max_wait:g}s at most to connect again, and "
+            f"{max_refusal_wait:g}s after a refusal"
+        )
+        backoff = _Backoff(max_wait, max_refusal_wait)
         while True:
             retry = _Retry(self._retry_config)
             client = WebSocketRpcClient(
