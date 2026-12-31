@@ -77,16 +77,24 @@ line without a traceback. It names the exception type and the line of your code 
 
 ## 3. Check how the client connects
 
-- **Waits.** The client waits a random time before it connects again: up to 1 second at first, then
-  up to twice as long after each failure, and 120 seconds at most. A connection that ends within 60
-  seconds counts as a failure. Once the server accepted the topics, the attempts that failed
-  before that no longer count (since 2.0.1), unless it then closes with 1008 or 1013. Connections
-  that it accepted and that ended within 60 seconds still count. When it closes one of them with
-  1000, 1001 or 1012 after 5 seconds or more, the waits start again from up to 1 second (since
-  2.0.2). After 1008 or 1013 the client always waits, 30 seconds at most.
-  Version 1.0.1 connected again at once.
-- **Refused handshakes.** The client also keeps trying after status 401 or 403. To end it with the
-  error instead, pass the options of the RPC client. They still retry other failed connections.
+- **Waits after a connection.** When a connection whose topics the server accepted is closed or
+  lost, the client connects again at once, as version 1.0.1 did. Only when two of them in a row
+  ended within 5 seconds, it first waits a random time of up to 1 second. In 2.0.0 to 2.0.2 these
+  waits grew up to 120 seconds.
+- **Waits after a failed attempt.** They are random: up to 1 second at first, then up to twice as
+  long after each failure, and 10 seconds at most. The limit was 120 seconds before 2.0.3, also in
+  1.0.1. The waits start again from up to 1 second once a connection worked.
+- **Waits after a refusal.** After close code 1008 or 1013 the client waits, 5 seconds at most (30
+  seconds before 2.0.3). Since 2.0.3 it connects again at once if the connection had worked for 5
+  seconds or more. Version 1.0.1 did so after each close of an open connection.
+- **Other limits.** Since 2.0.3 the environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and
+  `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` replace the 10 and the 5 seconds. [The README][limits] has
+  their range and the effect of a low value.
+- **Refused handshakes.** The client also keeps trying after status 401 or 403, with waits of 5
+  seconds at most (120 seconds before 2.0.3). Since 2.0.3 they count from the start of the refused
+  attempt, but a random wait of up to 1 second always stays. Version 1.0.1 tried again without a
+  wait. To end the client with the error instead, pass the options of the RPC client. They still
+  retry other failed connections.
 
   ```python
   from fastapi_websocket_rpc import WebSocketRpcClient
@@ -98,10 +106,18 @@ line without a traceback. It names the exception type and the line of your code 
   `extra_headers`, or a missing extra ends the client at once. `run()` raises the error, and it is
   the cause of the one from `wait_until_ready()`. Version 1.0.1 tried again forever.
 - **Your own `retry_config`.** When its `stop` condition is met, the error of the last attempt ends
-  the client. Version 1.0.1 started over.
+  the client. Version 1.0.1 started over. Its `wait` holds between the attempts to connect, and the
+  waits above after an open connection ended.
 - **Readiness.** The client is ready once the server accepted its topics. If the server refuses
   them, the connection closes and the client tries again after a wait. With `retry_config=False`
   the client ends with `SubscriptionsRefusedError`.
+- **Silent servers.** Since 2.0.3 a server has 120 seconds to answer `subscribe`. The environment
+  variable `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` sets another limit, and `default_response_timeout`
+  goes before both. Then the client closes the connection and connects again, and
+  `await client.subscribe(...)` raises `RpcChannelClosedException`. With `retry_config=False`,
+  `run()` raises it too if the answer is missing while the client connects. Before, the client
+  waited forever. With `default_response_timeout`, `await client.subscribe(...)` raised
+  `TimeoutError` and left the connection open.
 - **Failures.** `await client.wait_until_ready()` raises `PubSubClientInvalidStateException` when
   the client ended because its connection failed, or when it is disconnected or cancelled during
   the wait.
@@ -262,6 +278,7 @@ Payload logs moved to debug level. Use a synthetic event in tests and avoid enab
 on sensitive topics.
 
 [history]: https://pypi.org/project/fastapi-websocket-pubsub/#history
+[limits]: README.md#limit-the-waits
 [skill]: skills/fastapi-websocket-pubsub-1-migration/SKILL.md
 [skill2]: skills/fastapi-websocket-pubsub-2-migration/SKILL.md
 [rpc]: https://github.com/permitio/fastapi_websocket_rpc/blob/master/MIGRATION.md

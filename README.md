@@ -128,21 +128,36 @@ to receive another event. Use Ctrl+C to stop the server.
 the client's context, starts a task that connects, subscribes to the client's topics and connects
 again whenever the connection ends.
 
-- **Failures.** The client retries every failure, including a refused handshake. It waits a random
-  time of up to 1 second, then up to twice as long after each failure, with a limit of 120 seconds.
-  When the server closes with 1008 (refused) or 1013 (try again later), the limit is 30 seconds.
-  A connection that lasted 60 seconds resets the wait. After it, the client reconnects at
-  once, also when the connection was lost. After 1008, 1013 or a failed connect callback it waits.
-  Once the server accepted the topics, the attempts that failed before that no longer count, unless
-  it then closes with 1008 or 1013. Connections that it accepted and that ended within 60 seconds
-  still count. When it closes one of them with 1000, 1001 or 1012 after 5 seconds or more, as a
-  server that is replaced does, the waits start again from up to 1 second.
-  Only an error in the configuration ends the client: an invalid URI, an unknown connection option
-  or a missing extra.
+- **Lost connections.** Once the server accepted the topics, the client connects again at once
+  when the connection is closed or lost. Only when two such connections in a row ended within 5
+  seconds, it first waits a random time of up to 1 second. This wait does not grow, however often
+  that happens. A server that accepts the topics and then drops every connection at once gets about
+  2 attempts per second from each client.
+- **Failed attempts.** The client retries every failure, including a refused handshake. It waits a
+  random time of up to 1 second, then up to twice as long after each failure, with a limit of 10
+  seconds. The waits start again from up to 1 second once a connection worked. A connect callback
+  that raises an exception has such waits of its own, however long it took to fail, unless it
+  failed because the connection was lost.
+- **Silent servers.** If the server does not answer `subscribe` within 120 seconds, or `unsubscribe`
+  within 30, the client logs a warning, closes the connection and connects again. While the client
+  connects, this counts as a failed attempt. If your server is slower, set the variable
+  `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` to [more than 120][limits]. If you pass
+  `default_response_timeout` to `PubSubClient`, it replaces both limits, and holds for `publish`
+  too, which has no limit otherwise.
+- **Refusals.** When the server refuses the client, with status 401 or 403 or with close code 1008
+  (refused) or 1013 (try again later), the waits grow in the same way, with a limit of 5 seconds.
+  Such a close code on a connection that worked for 5 seconds or more, as when a token expires, is
+  an ordinary close: the client asks again at once, and has the waits if the server refuses it.
+  After status 401 or 403 the wait counts from the start of the attempt, so the time that the
+  server took to refuse it is part of the wait. A random wait of up to 1 second always stays, so
+  that clients refused together do not come back together. You can [set each of the two
+  limits][limits].
+- **Configuration errors.** Only an error in the configuration ends the client: an invalid URI, an
+  unknown connection option or a missing extra.
 - **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to
   connect. The error of the last attempt ends the client, and `await client.wait_until_done()`
   raises it. `retry_config=False` makes one attempt. With both, the client still connects again
-  after the server closes an open connection. The error is `SubscriptionsRefusedError` when the
+  after an open connection was closed or lost. The error is `SubscriptionsRefusedError` when the
   server refused the topics that the client subscribes to while it connects.
 - **Stopping.** `await client.disconnect()` stops the client in any phase. You can call it twice,
   after a failure and inside a callback. Cancelling the task that runs `client.run(uri)`
@@ -150,6 +165,35 @@ again whenever the connection ends.
 - **Connect callbacks.** The client is ready once the server accepts its topics. Then the
   `on_connect` callbacks run. The client cancels them if the connection closes, and connects
   again if one of them raises an exception.
+
+### Limit the waits
+
+Three environment variables limit how long the client waits. Each client reads them when it starts,
+and logs all three limits in one line of level `INFO`.
+
+| Variable | Default | Range | Longest wait in seconds |
+| --- | --- | --- | --- |
+| `WS_PUBSUB_MAX_WAIT_SECONDS` | 10 | 1 to 3600 | While the server does not answer, and after a failed connect callback |
+| `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` | 5 | 1 to 3600 | After a refusal: status 401 or 403, or close code 1008 or 1013 within 5 seconds |
+| `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` | 120 | 1 to 3600 | For the answer to `subscribe`, on an open connection |
+
+- **Growth.** The first two limits only end the growth of the waits. With 20 they go up to 1, 2, 4,
+  8, 16 and then 20 seconds. The third one is the same for every attempt.
+- **Slow servers.** After a restart, a server may need long to answer all the clients that return at
+  once. Set `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` higher than that. A client that gives up asks
+  again, which adds to the load.
+- **Values.** Fractions such as `7.5` are allowed, and no limit depends on another. An empty
+  variable counts as unset. For any other value the client logs a warning and uses the default.
+- **Low values.** When a server closes, all its clients try again at once, whatever the limits are.
+  With a low first limit they also come back at almost the same moment after an outage.
+- **Refused clients.** They try again until the server accepts them. If that is too much load for
+  the server, raise the limit after a refusal. A client whose token was repaired then comes back
+  later. After close code 1008 or 1013 on a connection that worked for 5 seconds or more there is
+  no wait, whatever the limit is. A server that holds back its status 401 or 403 for longer than
+  the wait gets the next attempt within 1 second after it.
+- **Your own retries.** With `retry_config`, your Tenacity options set the waits between the
+  attempts to connect, also after a refused handshake or refused topics. The first two variables
+  then hold only for the wait after an open connection ended with a refusal or an error.
 
 ## Configure a server
 
@@ -326,6 +370,7 @@ For development, publishing and upgrades, see [Contributing][contributing],
 [the changelog][changes] and [the migration guide][migration].
 Report vulnerabilities [privately][security]. This project uses the [MIT license][license].
 
+[limits]: #limit-the-waits
 [refuse]: #refuse-topics
 [custom]: https://github.com/permitio/fastapi_websocket_pubsub/blob/master/tests/custom_server.py
 [ci]: https://github.com/permitio/fastapi_websocket_pubsub/actions/workflows/tests.yml

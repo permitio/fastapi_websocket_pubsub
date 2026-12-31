@@ -1,10 +1,12 @@
 import asyncio
 import json
 import logging
+import math
 import sys
 import traceback
 from contextlib import asynccontextmanager
 from http import HTTPStatus
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
@@ -14,6 +16,7 @@ from fastapi_websocket_rpc import (
     RpcChannelClosedException,
     RpcRefusedError,
     WebSocketRpcClient,
+    WebSocketsClientHandler,
 )
 from tenacity import stop_after_attempt, wait_none
 from typing_extensions import override
@@ -27,15 +30,20 @@ from fastapi_websocket_pubsub import (
     SubscriptionsRefusedError,
 )
 from fastapi_websocket_pubsub.exceptions import PubSubClientInvalidStateException
+from fastapi_websocket_pubsub.pub_sub_client import SETTLED_SECONDS
 from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods, RpcEventServerMethods
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
     from fastapi import FastAPI
     from fastapi_websocket_rpc import RpcChannel
     from websockets.asyncio.server import ServerConnection
     from websockets.http11 import Request, Response
+
+    from fastapi_websocket_pubsub.pub_sub_client import PubSubOnConnectCallback
+
+    ServerEnd = Callable[[ServerConnection], Awaitable[None]]
 
 
 async def test_client_state() -> None:
@@ -476,11 +484,13 @@ class Waits:
     """Record the longest wait allowed before each attempt, and do not wait."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.shortest: set[float] = set()
         self.longest: list[float] = []
         self._changed = asyncio.Event()
         monkeypatch.setattr("random.uniform", self._record)
 
-    def _record(self, _shortest: float, longest: float) -> float:
+    def _record(self, shortest: float, longest: float) -> float:
+        self.shortest.add(shortest)
         self.longest.append(longest)
         self._changed.set()
         return 0
@@ -489,6 +499,26 @@ class Waits:
         while len(self.longest) < count:
             self._changed.clear()
             await self._changed.wait()
+
+
+class Clock(Waits):
+    """Stop the clock of the event loop. It only jumps, over each wait of the client."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(monkeypatch)
+        self._loop = asyncio.get_running_loop()
+        self._now = math.ceil(self._loop.time())
+        monkeypatch.setattr(self._loop, "time", lambda: self._now)
+
+    def advance(self, seconds: float) -> None:
+        self._now += seconds
+
+    @override
+    def _record(self, shortest: float, longest: float) -> float:
+        super()._record(shortest, longest)
+        # The client starts its wait before the event loop runs this.
+        self._loop.call_soon(self.advance, longest)
+        return longest
 
 
 @asynccontextmanager
@@ -536,18 +566,30 @@ def warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "status", [HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN, HTTPStatus.BAD_GATEWAY]
+    ("status", "expected"),
+    [
+        (HTTPStatus.UNAUTHORIZED, [1, 2, 4, 8, 16, 30, 30, 30]),
+        (HTTPStatus.FORBIDDEN, [1, 2, 4, 8, 16, 30, 30, 30]),
+        # From a proxy without a server, which did not refuse the client.
+        (HTTPStatus.BAD_GATEWAY, [1, 2, 4, 8, 10, 10, 10, 10]),
+        (HTTPStatus.SERVICE_UNAVAILABLE, [1, 2, 4, 8, 10, 10, 10, 10]),
+    ],
 )
 async def test_a_refused_handshake_backs_off(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, status: HTTPStatus
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: HTTPStatus,
+    expected: list[float],
 ) -> None:
+    # A limit of its own shows which failures count as refusals.
+    monkeypatch.setenv(MAX_REFUSAL_WAIT, "30")
     waits = Waits(monkeypatch)
     caplog.set_level(logging.INFO)
     async with refusing_server(status) as (uri, attempts):
         async with PubSubClient(server_uri=uri) as client:
-            await waits.until(10)
+            await waits.until(len(expected))
             assert not client.is_ready()
-        assert waits.longest[:10] == [1, 2, 4, 8, 16, 32, 64, 120, 120, 120]
+        assert waits.longest[: len(expected)] == expected
         messages = warnings(caplog)
         assert len(messages) == len(waits.longest)
         assert len(attempts) - len(messages) in {0, 1}
@@ -556,13 +598,40 @@ async def test_a_refused_handshake_backs_off(
         assert caplog.messages.count(f"Connecting to {server} again in 0.0s") == len(messages)
 
 
+class StatusError(Exception):
+    """Has the status of a response, as the error of websocket-client and of HTTP clients."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__("hunter2")
+        self.status_code = status_code
+
+
+async def test_a_handshake_refused_over_another_transport_backs_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A limit of its own shows which failures count as refusals.
+    monkeypatch.setenv(MAX_REFUSAL_WAIT, "30")
+    waits = Waits(monkeypatch)
+
+    class RefusedTransport(WebSocketsClientHandler):
+        @override
+        async def connect(self, uri: str, **connect_kwargs: Any) -> None:
+            raise StatusError(403)
+
+    async with PubSubClient(
+        server_uri="ws://127.0.0.1:1", websocket_client_handler_cls=RefusedTransport
+    ):
+        await waits.until(6)
+    assert waits.longest[:6] == [1, 2, 4, 8, 16, 30]
+
+
 @pytest.mark.parametrize(
     ("code", "expected"),
     [
         (1008, [1, 2, 4, 8, 16, 30, 30, 30]),
         (1013, [1, 2, 4, 8, 16, 30, 30, 30]),
-        (1000, [1, 2, 4, 8, 16, 32, 64, 120]),
-        (1012, [1, 2, 4, 8, 16, 32, 64, 120]),
+        (1000, [1, 2, 4, 8, 10, 10, 10, 10]),
+        (1012, [1, 2, 4, 8, 10, 10, 10, 10]),
     ],
 )
 async def test_connections_that_close_at_once_back_off(
@@ -571,8 +640,14 @@ async def test_connections_that_close_at_once_back_off(
     code: int,
     expected: list[float],
 ) -> None:
+    # A limit of its own shows which failures count as refusals.
+    monkeypatch.setenv(MAX_REFUSAL_WAIT, "30")
     waits = Waits(monkeypatch)
-    async with closing_server(code, "too\nbusy") as uri, PubSubClient(server_uri=uri):
+    # The server never accepts the topic, so every connection is one that it did not answer.
+    async with (
+        closing_server(code, "too\nbusy") as uri,
+        PubSubClient(["paid"], ignore, server_uri=uri),
+    ):
         await waits.until(len(expected))
         assert waits.longest[: len(expected)] == expected
     messages = warnings(caplog)
@@ -583,7 +658,7 @@ async def test_connections_that_close_at_once_back_off(
 
 
 @pytest.mark.parametrize("code", [1000, 1008])
-async def test_a_settled_connection_resets_the_backoff(
+async def test_after_a_settled_connection_there_is_no_wait(
     monkeypatch: pytest.MonkeyPatch, code: int
 ) -> None:
     waits = Waits(monkeypatch)
@@ -602,8 +677,7 @@ async def test_a_settled_connection_resets_the_backoff(
         PubSubClient(on_disconnect=[on_disconnect], server_uri=uri),
     ):
         await enough.wait()
-    # A refusal always has a wait: only a normal close reconnects at once.
-    assert set(waits.longest) == (set() if code == 1000 else {1})
+    assert waits.longest == []
 
 
 async def test_the_client_waits_before_it_connects_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -617,13 +691,59 @@ async def test_the_client_waits_before_it_connects_again(monkeypatch: pytest.Mon
         assert loop.time() - started >= 0.2
 
 
-async def test_only_a_connection_that_lasted_resets_the_backoff(
+@pytest.mark.parametrize(
+    # Status or close code, seconds until the server answers the handshake, and the waits.
+    ("code", "held", "expected"),
+    [
+        (401, 0, [1, 2, 4, 5, 5]),
+        (403, 0, [1, 2, 4, 5, 5]),
+        # A random wait of up to 1 second stays, or clients refused together would return together.
+        (403, 1.5, [1, 1, 2.5, 3.5, 3.5]),
+        (401, 5, [1, 1, 1, 1, 1]),
+        (403, 5, [1, 1, 1, 1, 1]),
+        (403, 7, [1, 1, 1, 1, 1]),
+        # A slow server that did not refuse the handshake is not asked more often.
+        (503, 5, [1, 2, 4, 8, 10]),
+        (1008, 5, [1, 2, 4, 5, 5]),
+        (1013, 5, [1, 2, 4, 5, 5]),
+    ],
+)
+async def test_the_wait_after_a_refused_handshake_counts_from_the_start_of_the_attempt(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    code: int,
+    held: float,
+    expected: list[float],
 ) -> None:
-    waits = Waits(monkeypatch)
-    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.SETTLED_SECONDS", 0.05)
+    caplog.set_level(logging.INFO)
+    clock = Clock(monkeypatch)
+
+    def answer(connection: "ServerConnection", _request: "Request") -> "Response | None":
+        clock.advance(held)
+        return connection.respond(code, "") if code < 1000 else None
+
+    async def close(connection: "ServerConnection") -> None:
+        await connection.send(pong(json.loads(await connection.recv())["request"]["call_id"]))
+        await connection.close(code, "")
+
+    async with serve(close, "127.0.0.1", 0, process_request=answer) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        async with PubSubClient(server_uri=f"ws://127.0.0.1:{port}/pubsub"):
+            await clock.until(len(expected))
+    lines = [line.partition(" again in ")[2] for line in caplog.messages]
+    waits = [float(wait.removesuffix("s")) for wait in lines if wait]
+    assert waits[: len(expected)] == expected
+
+
+@pytest.mark.parametrize("code", [1008, 1013])
+async def test_a_client_that_is_refused_later_asks_at_once_and_then_backs_off(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, code: int
+) -> None:
+    """As when its token expires on an open connection. It had waits before it got in too."""
+    caplog.set_level(logging.INFO)
+    clock = Clock(monkeypatch)
     attempts = 0
-    settled = asyncio.Event()
+    expired = asyncio.Event()
 
     def refuse_all_but_the_third(
         connection: "ServerConnection", _request: "Request"
@@ -635,55 +755,66 @@ async def test_only_a_connection_that_lasted_resets_the_backoff(
     async def last(connection: "ServerConnection") -> None:
         call_id = json.loads(await connection.recv())["request"]["call_id"]
         await connection.send(pong(call_id))
-        await settled.wait()
-        # With this code, only the time that the connection lasted resets the backoff.
-        await connection.close(1013, "")
+        await expired.wait()
+        await connection.close(code, "")
 
     async with serve(last, "127.0.0.1", 0, process_request=refuse_all_but_the_third) as server:
         port = next(iter(server.sockets)).getsockname()[1]
         async with PubSubClient(server_uri=f"ws://127.0.0.1:{port}/pubsub") as client:
             await client.wait_until_ready()
-            await asyncio.sleep(0.1)  # At least SETTLED_SECONDS. Longer does no harm.
-            settled.set()
-            await waits.until(5)
-    assert waits.longest[:5] == [1, 2, 1, 2, 4]
+            clock.advance(100)
+            expired.set()
+            await clock.until(7)
+    waits = [line.partition(" again in ")[2] for line in caplog.messages]
+    expected = [1, 2, 0, 1, 2, 4, 5, 5]
+    assert [wait for wait in waits if wait][:8] == [f"{wait:.1f}s" for wait in expected]
 
 
 @pytest.mark.parametrize(
     # Each connection: the seconds it lasted, its close code and whether the topics were accepted.
+    # Then the longest wait after each of them, 0 for none.
     ("connections", "expected"),
     [
-        ([(5, 1000, True)] * 4, [1, 1, 1, 1]),
-        ([(5, 1001, True)] * 4, [1, 1, 1, 1]),
-        ([(59, 1012, True)] * 4, [1, 1, 1, 1]),
-        ([(4.9, 1012, True)] * 4, [1, 2, 4, 8]),
-        # A refusal, an error (also one of the client itself) and a loss without a close.
-        ([(59, 1008, True)] * 4, [1, 2, 4, 8]),
-        ([(59, 1013, True)] * 4, [1, 2, 4, 8]),
-        ([(59, 1011, True)] * 4, [1, 2, 4, 8]),
-        ([(59, None, True)] * 4, [1, 2, 4, 8]),
-        # Without accepted topics it counts. With them it forgets the failures before it, and
-        # is the first of the next ones.
+        ([(4, 1000, True)] * 4, [0, 1, 1, 1]),
+        ([(4, 1011, True)] * 4, [0, 1, 1, 1]),
+        ([(4, 1012, True)] * 4, [0, 1, 1, 1]),
+        # A loss without a close.
+        ([(4, None, True)] * 4, [0, 1, 1, 1]),
+        ([(SETTLED_SECONDS, None, True)] * 4, [0, 0, 0, 0]),
+        ([(1, 1012, True), (SETTLED_SECONDS, None, True), (1, 1012, True)], [0, 0, 0]),
+        # A refusal.
+        ([(4, 1008, True)] * 4, [1, 2, 4, 5]),
+        ([(4, 1013, True)] * 4, [1, 2, 4, 5]),
+        # One after a connection that worked for longer is an ordinary close.
+        ([(100, 1008, True), (4, 1008, True), (4, 1008, True)], [0, 1, 2]),
+        ([(100, 1013, True), (4, 1013, True), (4, 1013, True)], [0, 1, 2]),
+        # Those without accepted topics grow, and start anew after a served one.
         (
-            [(59, 1011, True), (5, 1012, False), (5, 1012, True), (59, 1011, True)],
-            [1, 2, 1, 2],
+            [(4, 1011, True)] + ([(100, 1012, False)] * 3 + [(4, 1011, True)]) * 2,
+            [0, 1, 2, 4, 1, 1, 2, 4, 1],
         ),
     ],
 )
-async def test_an_orderly_close_of_a_served_client_starts_the_backoff_again(
+async def test_a_served_client_connects_again_at_once(
     monkeypatch: pytest.MonkeyPatch,
     connections: list[tuple[float, int | None, bool]],
     expected: list[float],
 ) -> None:
     waits = Waits(monkeypatch)
+    # How many waits there were before each connection.
+    waited: list[int] = []
+    enough = asyncio.Event()
 
     def current() -> tuple[float, int | None, bool]:
         # The client connects again after the last one too, until the test stops it.
-        return connections[min(len(waits.longest), len(connections) - 1)]
+        return connections[min(len(waited), len(connections)) - 1]
 
     monkeypatch.setattr(PubSubClient, "_lasted", lambda _client: current()[0])
 
     async def accept_and_close(connection: "ServerConnection") -> None:
+        waited.append(len(waits.longest))
+        if len(waited) > len(connections):
+            enough.set()
         async for message in connection:
             request = json.loads(message)["request"]
             if request["method"] != "subscribe":
@@ -705,19 +836,21 @@ async def test_an_orderly_close_of_a_served_client_starts_the_backoff_again(
         port = next(iter(server.sockets)).getsockname()[1]
         uri = f"ws://127.0.0.1:{port}/pubsub"
         async with PubSubClient(["paid"], ignore, server_uri=uri):
-            await waits.until(len(expected))
-    assert waits.longest[: len(expected)] == expected
+            await enough.wait()
+    ranges = [waits.longest[start:end] for start, end in pairwise(waited)]
+    assert ranges[: len(expected)] == [[longest] if longest else [] for longest in expected]
 
 
 @pytest.mark.parametrize("callback_still_runs", [False, True])
 @pytest.mark.parametrize(
     ("code", "away_at", "expected"),
     [
-        (1000, {1, 2, 3}, [1, 2, 4, 1, 2, 4]),
-        (1012, {1, 2, 3}, [1, 2, 4, 1, 2, 4]),
-        (1008, {1, 2, 3}, [1, 2, 4, 8, 16, 30]),
-        # The first of two outages ends with an accepted connection, which still counts.
-        (1012, {1, 2, 3, 5, 6, 7}, [1, 2, 4, 1, 2, 4, 8, 2, 4]),
+        # There is no wait after the first accepted connection, and up to 1 second after others.
+        (1000, {1, 2, 3}, [1, 2, 4, 1, 1, 1]),
+        (1012, {1, 2, 3}, [1, 2, 4, 1, 1, 1]),
+        (1008, {1, 2, 3}, [1, 2, 4, 5, 5, 5]),
+        # An accepted connection ends the first of two outages.
+        (1012, {1, 2, 3, 5, 6, 7}, [1, 2, 4, 1, 2, 4, 1, 1]),
     ],
 )
 async def test_failed_attempts_do_not_count_once_the_server_answered(
@@ -769,35 +902,405 @@ async def test_failed_attempts_do_not_count_once_the_server_answered(
     assert waits.longest[: len(expected)] == expected
 
 
-async def test_a_callback_that_fails_on_a_settled_connection_still_waits(
+async def test_a_callback_that_takes_long_to_fail_has_growing_waits_too(
+    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    PubSubEndpoint().register_route(app)
+    clock = Clock(monkeypatch)
+
+    async def fail(_client: PubSubClient, _channel: "RpcChannel") -> None:
+        clock.advance(100)
+        raise KeyError
+
+    async with PubSubClient(on_connect=[fail], server_uri=uri):
+        await clock.until(3)
+    assert clock.longest[:3] == [1, 2, 4]
+
+
+@pytest.mark.parametrize(("worked", "expected"), [(4, [1, 2, 4]), (100, [1, 1, 1])])
+async def test_a_message_that_the_client_cannot_read_ends_a_connection_that_worked(
+    monkeypatch: pytest.MonkeyPatch, worked: float, expected: list[float]
+) -> None:
+    clock = Clock(monkeypatch)
+    connected: asyncio.Queue[None] = asyncio.Queue()
+
+    async def on_connect(_client: PubSubClient, _channel: "RpcChannel") -> None:
+        connected.put_nowait(None)
+
+    async def answer_and_send_nonsense(connection: "ServerConnection") -> None:
+        call_id = json.loads(await connection.recv())["request"]["call_id"]
+        await connection.send(pong(call_id))
+        await connected.get()
+        clock.advance(worked)
+        await connection.send("nonsense")
+        await connection.wait_closed()
+
+    async with serve(answer_and_send_nonsense, "127.0.0.1", 0) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        uri = f"ws://127.0.0.1:{port}/pubsub"
+        async with PubSubClient(on_connect=[on_connect], server_uri=uri):
+            await clock.until(3)
+    assert clock.longest[:3] == expected
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"), [(1000, [1, 1, 1]), (1008, [1, 2, 4]), (1013, [1, 2, 4])]
+)
+async def test_the_time_until_the_server_answers_is_no_time_that_the_connection_worked(
+    monkeypatch: pytest.MonkeyPatch, code: int, expected: list[float]
+) -> None:
+    """As from a server with too much to do, which answers late and then closes at once."""
+    clock = Clock(monkeypatch)
+    connections = 0
+    enough = asyncio.Event()
+
+    async def answer_late_and_close(connection: "ServerConnection") -> None:
+        nonlocal connections
+        connections += 1
+        if connections == 5:
+            enough.set()
+        async for message in connection:
+            request = json.loads(message)["request"]
+            if request["method"] != "subscribe":
+                await connection.send(pong(request["call_id"]))
+                continue
+            clock.advance(100)
+            answer = {"result": True, "result_type": "bool", "call_id": request["call_id"]}
+            await connection.send(json.dumps({"response": answer}))
+            await connection.close(code, "")
+
+    async def ignore(**_kwargs: object) -> None: ...
+
+    async with serve(answer_late_and_close, "127.0.0.1", 0) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        uri = f"ws://127.0.0.1:{port}/pubsub"
+        async with PubSubClient(["paid"], ignore, server_uri=uri):
+            await enough.wait()
+    assert clock.longest[:3] == expected
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        KeyError("hunter2"),
+        # That of a request of the callback. The server refused nothing.
+        StatusError(403),
+        # That of a call over another connection, which was lost. This one is fine.
+        RpcChannelClosedException("hunter2"),
+    ],
+)
+async def test_a_connect_callback_that_fails_backs_off(
+    app: "FastAPI",
+    uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+) -> None:
+    PubSubEndpoint().register_route(app)
+    waits = Waits(monkeypatch)
+
+    async def fail(_client: PubSubClient, _channel: "RpcChannel") -> None:
+        raise error
+
+    async with PubSubClient(on_connect=[fail], server_uri=uri):
+        await waits.until(6)
+    assert waits.longest[:6] == [1, 2, 4, 8, 10, 10]
+    assert any(type(error).__name__ in message for message in warnings(caplog))
+
+
+async def test_a_loss_after_a_failed_callback_is_still_a_loss(
     app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     PubSubEndpoint().register_route(app)
     waits = Waits(monkeypatch)
-    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.SETTLED_SECONDS", 0)
+    waits_before: asyncio.Queue[list[float]] = asyncio.Queue()
+    failed = False
 
-    async def fail(_client: PubSubClient, _channel: "RpcChannel") -> None:
-        raise KeyError
+    async def fail_then_lose(_client: PubSubClient, channel: "RpcChannel") -> None:
+        nonlocal failed
+        waits_before.put_nowait(list(waits.longest))
+        if not failed:
+            failed = True
+            raise KeyError
+        await channel.socket.close()
+        await asyncio.Event().wait()
 
-    async with asyncio.timeout(5), PubSubClient(on_connect=[fail], server_uri=uri):
+    async with PubSubClient(on_connect=[fail_then_lose], server_uri=uri):
+        # There is no wait after the first loss, and up to 1 second after the next one.
+        assert [await waits_before.get() for _ in range(4)] == [[], [1], [1], [1, 1]]
+
+
+@asynccontextmanager
+async def server_with_one_ping(end: "ServerEnd") -> "AsyncGenerator[str]":
+    """Answer the first request of each connection, and run ``end`` for the next one."""
+
+    async def answer_once(connection: "ServerConnection") -> None:
+        call_id = json.loads(await connection.recv())["request"]["call_id"]
+        await connection.send(pong(call_id))
+        await connection.recv()
+        await end(connection)
+        await connection.wait_closed()
+
+    async with serve(answer_once, "127.0.0.1", 0) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        yield f"ws://127.0.0.1:{port}/pubsub"
+
+
+async def lose(connection: "ServerConnection") -> None:
+    connection.transport.abort()
+
+
+async def restart(connection: "ServerConnection") -> None:
+    await connection.close(1012, "")
+
+
+async def refuse(connection: "ServerConnection") -> None:
+    await connection.close(1008, "")
+
+
+async def publish(client: PubSubClient, _channel: "RpcChannel") -> None:
+    await client.publish(["statistics"])
+
+
+async def load(_client: PubSubClient, _channel: "RpcChannel") -> None:
+    # Such as a request over HTTP, cut off before the WebSocket is.
+    raise ConnectionResetError
+
+
+@pytest.mark.parametrize("callback", [publish, load])
+@pytest.mark.parametrize(
+    ("end", "expected"),
+    # There is no wait after the first loss, and up to 1 second after others in a row.
+    [(lose, [1, 1, 1]), (restart, [1, 1, 1]), (refuse, [1, 2, 4])],
+)
+async def test_a_callback_that_the_loss_of_the_connection_fails_is_no_error_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+    callback: "PubSubOnConnectCallback",
+    end: "ServerEnd",
+    expected: list[float],
+) -> None:
+    waits = Waits(monkeypatch)
+    # The server ends the connection, however long that takes.
+    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.LOSS_CHECK_TIMEOUT", 3600)
+    async with (
+        server_with_one_ping(end) as uri,
+        PubSubClient(on_connect=[callback], server_uri=uri),
+    ):
         await waits.until(3)
-    assert waits.longest[:3] == [1, 1, 1]
+    assert waits.longest[:3] == expected
 
 
-async def test_a_connect_callback_that_fails_backs_off(
-    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+async def test_a_failed_callback_does_not_wait_for_a_server_that_is_silent(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    waits = Waits(monkeypatch)
+    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.LOSS_CHECK_TIMEOUT", 0.01)
+
+    async def stay_silent(_connection: "ServerConnection") -> None: ...
+
+    async with (
+        server_with_one_ping(stay_silent) as uri,
+        PubSubClient(on_connect=[load], server_uri=uri),
+    ):
+        await waits.until(3)
+    assert waits.longest[:3] == [1, 2, 4]
+    assert any("ConnectionResetError" in message for message in warnings(caplog))
+
+
+MAX_WAIT = "WS_PUBSUB_MAX_WAIT_SECONDS"
+MAX_REFUSAL_WAIT = "WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS"
+SUBSCRIBE_TIMEOUT = "WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS"
+DEFAULT_WAITS = [1, 2, 4, 8, 10, 10, 10]
+DEFAULT_REFUSAL_WAITS = [1, 2, 4, 5, 5, 5, 5]
+DOUBLED_UP_TO_AN_HOUR = [2**failures for failures in range(12)] + [3600, 3600]
+
+
+async def waits_of_a_client(waits: Waits, status: HTTPStatus, count: int) -> list[float]:
+    """Start a client whose handshakes all end with the status, and list its first waits."""
+    waits.longest.clear()
+    async with refusing_server(status) as (uri, _attempts), PubSubClient(server_uri=uri):
+        await waits.until(count)
+    return waits.longest[:count]
+
+
+@pytest.mark.parametrize(
+    ("variables", "expected", "expected_after_refusals"),
+    [
+        ({}, DEFAULT_WAITS, DEFAULT_REFUSAL_WAITS),
+        ({MAX_WAIT: "20"}, [1, 2, 4, 8, 16, 20, 20], DEFAULT_REFUSAL_WAITS),
+        # The limit after refusals may be the lower or the higher one.
+        ({MAX_REFUSAL_WAIT: "3"}, DEFAULT_WAITS, [1, 2, 3, 3, 3]),
+        ({MAX_REFUSAL_WAIT: "30"}, DEFAULT_WAITS, [1, 2, 4, 8, 16, 30, 30]),
+        (
+            {MAX_WAIT: "7.5", MAX_REFUSAL_WAIT: "60"},
+            [1, 2, 4, 7.5, 7.5],
+            [1, 2, 4, 8, 16, 32, 60, 60],
+        ),
+        ({MAX_WAIT: "1", MAX_REFUSAL_WAIT: "1"}, [1, 1, 1, 1], [1, 1, 1, 1]),
+        (
+            {MAX_WAIT: "3600", MAX_REFUSAL_WAIT: "3600"},
+            DOUBLED_UP_TO_AN_HOUR,
+            DOUBLED_UP_TO_AN_HOUR,
+        ),
+        # Empty ones are unset.
+        ({MAX_WAIT: "", MAX_REFUSAL_WAIT: " "}, DEFAULT_WAITS, DEFAULT_REFUSAL_WAITS),
+    ],
+)
+async def test_the_environment_sets_the_longest_waits(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    variables: dict[str, str],
+    expected: list[float],
+    expected_after_refusals: list[float],
+) -> None:
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    waits = Waits(monkeypatch)
+    unavailable, forbidden = HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.FORBIDDEN
+    assert await waits_of_a_client(waits, unavailable, len(expected)) == expected
+    assert (
+        await waits_of_a_client(waits, forbidden, len(expected_after_refusals))
+        == expected_after_refusals
+    )
+    assert waits.shortest == {0.1}
+    assert not any("WS_PUBSUB" in message for message in warnings(caplog))
+
+
+def mistake(name: str, default: int) -> str:
+    return f"{name} must be a number of seconds from 1 to 3600. Using the default of {default}"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # The first one stands for a secret in the wrong variable. No log line may contain it.
+        *("hunter2", "10s", "7,5", "0x10", "nan", "inf", "-inf", "1e999"),
+        *("0", "-0", "-5", "0.5", "0.999", "3600.001", "10000"),
+    ],
+)
+async def test_a_mistake_in_a_variable_keeps_the_default(
+    app: "FastAPI",
+    uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
 ) -> None:
     PubSubEndpoint().register_route(app)
+    monkeypatch.setenv(MAX_WAIT, value)
+    monkeypatch.setenv(MAX_REFUSAL_WAIT, value)
+    monkeypatch.setenv(SUBSCRIBE_TIMEOUT, value)
     waits = Waits(monkeypatch)
+    async with PubSubClient(server_uri=uri) as client:
+        await client.wait_until_ready()
+    assert warnings(caplog) == [
+        mistake(MAX_WAIT, 10),
+        mistake(MAX_REFUSAL_WAIT, 5),
+        mistake(SUBSCRIBE_TIMEOUT, 120),
+    ]
+    unavailable, forbidden = HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.FORBIDDEN
+    assert await waits_of_a_client(waits, unavailable, 7) == DEFAULT_WAITS
+    assert await waits_of_a_client(waits, forbidden, 7) == DEFAULT_REFUSAL_WAITS
+    assert waits.shortest == {0.1}
 
-    async def fail(_client: PubSubClient, _channel: "RpcChannel") -> None:
-        msg = "hunter2"
-        raise KeyError(msg)
 
-    async with PubSubClient(on_connect=[fail], server_uri=uri):
-        await waits.until(4)
-    assert waits.longest[:4] == [1, 2, 4, 8]
-    assert any("KeyError" in message for message in warnings(caplog))
+async def test_a_mistake_in_one_variable_leaves_the_other(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(MAX_WAIT, "0")
+    monkeypatch.setenv(MAX_REFUSAL_WAIT, "3")
+    waits = Waits(monkeypatch)
+    assert await waits_of_a_client(waits, HTTPStatus.FORBIDDEN, 5) == [1, 2, 3, 3, 3]
+    mistakes = [message for message in warnings(caplog) if "WS_PUBSUB" in message]
+    # One for the client, however often it connects.
+    assert mistakes == [mistake(MAX_WAIT, 10)]
+
+
+@pytest.mark.parametrize("same_client", [True, False])
+async def test_a_client_reads_the_variables_when_it_starts(
+    monkeypatch: pytest.MonkeyPatch, *, same_client: bool
+) -> None:
+    waits = Waits(monkeypatch)
+    client = PubSubClient()
+    monkeypatch.setenv(MAX_WAIT, "2")
+    async with refusing_server(HTTPStatus.SERVICE_UNAVAILABLE) as (uri, _attempts):
+        client.start_client(uri)
+        await waits.until(3)
+        monkeypatch.setenv(MAX_WAIT, "4")
+        await waits.until(len(waits.longest) + 3)
+        await client.disconnect()
+        assert waits.longest[:2] == [1, 2]
+        assert set(waits.longest[2:]) == {2}
+        waits.longest.clear()
+        if not same_client:
+            client = PubSubClient()
+        client.start_client(uri)
+        await waits.until(5)
+        await client.disconnect()
+    assert waits.longest[:5] == [1, 2, 4, 4, 4]
+
+
+@pytest.mark.parametrize(
+    # The last one lists how many of the waits there were before each wait of the application.
+    ("code", "expected", "waits_before_own"),
+    [
+        (1011, [1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 2, 2]),
+        (1008, [1, 2, 4, 4], [0, 0, 1, 1, 2, 2, 3, 3]),
+    ],
+)
+@pytest.mark.parametrize("retried", [True, False])
+async def test_own_retry_options_leave_the_waits_after_an_open_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    code: int,
+    expected: list[float],
+    waits_before_own: list[int],
+    retried: bool,
+) -> None:
+    monkeypatch.setenv(MAX_REFUSAL_WAIT, "4")
+    waits = Waits(monkeypatch)
+    own_waits: list[int] = []
+    opened = asyncio.Event()
+    read = WebSocketRpcClient.wait_on_reader
+
+    async def wait_on_reader(client: WebSocketRpcClient) -> None:
+        opened.set()
+        await read(client)
+
+    # The client calls it once the attempt to connect has succeeded.
+    monkeypatch.setattr(WebSocketRpcClient, "wait_on_reader", wait_on_reader)
+
+    def own_wait(_attempt: object) -> float:
+        own_waits.append(len(waits.longest))
+        return 0
+
+    attempts = 0
+
+    def refuse_two_of_three(
+        connection: "ServerConnection", _request: "Request"
+    ) -> "Response | None":
+        nonlocal attempts
+        attempts += 1
+        if not retried or attempts % 3 == 0:
+            return None
+        return connection.respond(HTTPStatus.FORBIDDEN, "")
+
+    async def close_once_open(connection: "ServerConnection") -> None:
+        call_id = json.loads(await connection.recv())["request"]["call_id"]
+        await connection.send(pong(call_id))
+        await opened.wait()
+        opened.clear()
+        await connection.close(code, "")
+
+    async with serve(close_once_open, "127.0.0.1", 0, process_request=refuse_two_of_three) as (
+        server
+    ):
+        port = next(iter(server.sockets)).getsockname()[1]
+        config: dict[str, object] | Literal[False] = {"wait": own_wait} if retried else False
+        client = PubSubClient(retry_config=config, server_uri=f"ws://127.0.0.1:{port}/pubsub")
+        async with client:
+            await waits.until(4)
+    assert waits.longest[:4] == expected
+    assert own_waits[:8] == (waits_before_own if retried else [])
 
 
 async def test_an_ended_connection_is_logged_with_host_and_port(
@@ -858,7 +1361,7 @@ async def test_retry_config_of_the_application_is_used() -> None:
         with pytest.raises(InvalidStatus):
             await PubSubClient(retry_config=config).run(uri)
         assert len(attempts) == 3
-        # The way to get the error of a 401 or a 403 back, as in 1.0.1.
+        # The way to end the client with the error of a 401 or a 403.
         with pytest.raises(InvalidStatus):
             await PubSubClient(retry_config=WebSocketRpcClient.DEFAULT_RETRY_CONFIG).run(uri)
         assert len(attempts) == 4
@@ -1080,25 +1583,26 @@ async def test_topics_changed_while_connecting_reach_the_server(app: "FastAPI", 
         await received.wait()
 
 
-UNSUBSCRIBE_TIMEOUT = "fastapi_websocket_pubsub.pub_sub_client.UNSUBSCRIBE_TIMEOUT"
-
-
 @asynccontextmanager
 async def server_without_unsubscribe(
     proceed: asyncio.Event, *, event: bool = False
-) -> "AsyncGenerator[tuple[str, asyncio.Queue[list[str]]]]":
-    """Answer as a release before 1.0.1, and list the topics of each subscribe call."""
-    subscribed: asyncio.Queue[list[str]] = asyncio.Queue()
+) -> "AsyncGenerator[tuple[str, asyncio.Queue[tuple[str, list[str]]]]]":
+    """Answer as a release before 1.0.1, and list the method and topics of each call.
+
+    A subscribe call is answered once the event is set.
+    """
+    calls: asyncio.Queue[tuple[str, list[str]]] = asyncio.Queue()
 
     async def answer(connection: "ServerConnection") -> None:
         async for message in connection:
             request = json.loads(message)["request"]
+            if request["method"] != "_ping_":
+                calls.put_nowait((request["method"], request["arguments"]["topics"]))
             if request["method"] == "unsubscribe":
                 # This server reads nothing more and leaves the socket open.
                 await connection.wait_closed()
                 return
             if request["method"] == "subscribe":
-                subscribed.put_nowait(request["arguments"]["topics"])
                 await proceed.wait()
             await connection.send(pong(request["call_id"]))
             if event and request["method"] == "subscribe" and "a" in request["arguments"]["topics"]:
@@ -1108,54 +1612,160 @@ async def server_without_unsubscribe(
 
     async with serve(answer, "127.0.0.1", 0) as server:
         port = next(iter(server.sockets)).getsockname()[1]
-        yield f"ws://127.0.0.1:{port}/pubsub", subscribed
+        try:
+            yield f"ws://127.0.0.1:{port}/pubsub", calls
+        finally:
+            proceed.set()  # The server waits for its connections.
 
 
-@pytest.mark.parametrize("own_limit", [False, True])
-async def test_a_server_that_does_not_answer_unsubscribe_is_left(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, *, own_limit: bool
+@pytest.mark.parametrize(
+    ("variable", "own_limit", "limit"),
+    [
+        ("", None, 120),
+        ("7.5", None, 7.5),
+        # Each of these connections was open for long, but one without an answer did not work.
+        ("60", None, 60),
+        ("3600", None, 3600),
+        # The limit of the application for every call goes first.
+        ("", 5, 5),
+        ("", 60, 60),
+        ("7.5", 200, 200),
+    ],
+)
+async def test_a_server_that_does_not_answer_subscribe_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    variable: str,
+    own_limit: float | None,
+    limit: float,
 ) -> None:
-    Waits(monkeypatch)
-    if not own_limit:
-        monkeypatch.setattr(UNSUBSCRIBE_TIMEOUT, 0.1)
-    limit = 0.3 if own_limit else None
+    monkeypatch.setenv(SUBSCRIBE_TIMEOUT, variable)
+    caplog.set_level(logging.INFO)
+    clock = Clock(monkeypatch)
+    async with (
+        server_without_unsubscribe(asyncio.Event()) as (url, calls),
+        PubSubClient(["a"], ignore, server_uri=url, default_response_timeout=own_limit) as client,
+    ):
+        for _ in range(4):
+            assert await calls.get() == ("subscribe", ["a"])
+            clock.advance(limit)
+        assert await calls.get() == ("subscribe", ["a"])
+        assert not client.is_ready()
+        # The limit stays the same, and the waits grow as after other attempts without an answer.
+        assert clock.longest == [1, 2, 4, 8]
+        warning = f"The server did not answer subscribe in {limit} seconds. Connecting again"
+        assert warnings(caplog) == [warning] * 4
+        assert f"and {limit}s for the answer to subscribe" in caplog.text
+
+
+@pytest.mark.parametrize("own_limit", [None, 5])
+async def test_without_retries_a_missing_answer_to_subscribe_ends_the_client(
+    monkeypatch: pytest.MonkeyPatch, own_limit: float | None
+) -> None:
+    clock = Clock(monkeypatch)
+    async with server_without_unsubscribe(asyncio.Event()) as (url, calls):
+        client = PubSubClient(["a"], ignore, retry_config=False, default_response_timeout=own_limit)
+        running = asyncio.create_task(client.run(url))
+        assert await calls.get() == ("subscribe", ["a"])
+        clock.advance(own_limit or 120)
+        with pytest.raises(RpcChannelClosedException):
+            await running
+        assert calls.empty()
+
+
+@pytest.mark.parametrize(("own_limit", "seconds"), [(None, 119), (200, 199)])
+async def test_a_slow_answer_to_subscribe_is_awaited(
+    monkeypatch: pytest.MonkeyPatch, own_limit: float | None, seconds: float
+) -> None:
+    clock = Clock(monkeypatch)
+    proceed = asyncio.Event()
+    async with (
+        server_without_unsubscribe(proceed) as (url, calls),
+        PubSubClient(["a"], ignore, server_uri=url, default_response_timeout=own_limit) as client,
+    ):
+        assert await calls.get() == ("subscribe", ["a"])
+        clock.advance(seconds)
+        proceed.set()
+        await client.wait_until_ready()
+        assert calls.empty()
+        assert clock.longest == []
+
+
+async def test_a_later_subscribe_without_an_answer_ends_the_connection(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    clock = Clock(monkeypatch)
     proceed = asyncio.Event()
     proceed.set()
-    async with server_without_unsubscribe(proceed) as (url, subscribed), asyncio.timeout(SOON):
-        client = PubSubClient(["a", "b"], ignore, server_uri=url, default_response_timeout=limit)
-        async with client:
-            await client.wait_until_ready()
-            with pytest.raises(RpcChannelClosedException, match="did not answer unsubscribe"):
-                await client.unsubscribe("a")
-            assert await subscribed.get() == ["a", "b"]
-            assert await subscribed.get() == ["b"]
-            await client.wait_until_ready()
-    assert f"unsubscribe in {limit or 0.1} seconds" in warnings(caplog)[0]
+    async with (
+        server_without_unsubscribe(proceed) as (url, calls),
+        PubSubClient(["a"], ignore, server_uri=url) as client,
+    ):
+        await client.wait_until_ready()
+        assert await calls.get() == ("subscribe", ["a"])
+        proceed.clear()
+        subscribing = asyncio.ensure_future(client.subscribe("late", ignore))
+        assert await calls.get() == ("subscribe", ["late"])
+        clock.advance(120)
+        with pytest.raises(RpcChannelClosedException, match="did not answer subscribe"):
+            await subscribing
+        proceed.set()
+        assert await calls.get() == ("subscribe", ["a", "late"])
+        await client.wait_until_ready()
+    assert len(warnings(caplog)) == 1
+
+
+@pytest.mark.parametrize(("own_limit", "limit"), [(None, 30), (5, 5)])
+async def test_a_server_that_does_not_answer_unsubscribe_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    own_limit: float | None,
+    limit: float,
+) -> None:
+    clock = Clock(monkeypatch)
+    proceed = asyncio.Event()
+    proceed.set()
+    async with (
+        server_without_unsubscribe(proceed) as (url, calls),
+        PubSubClient(
+            ["a", "b"], ignore, server_uri=url, default_response_timeout=own_limit
+        ) as client,
+    ):
+        await client.wait_until_ready()
+        assert await calls.get() == ("subscribe", ["a", "b"])
+        unsubscribing = asyncio.ensure_future(client.unsubscribe("a"))
+        assert await calls.get() == ("unsubscribe", ["a"])
+        clock.advance(limit)
+        with pytest.raises(RpcChannelClosedException, match="did not answer unsubscribe"):
+            await unsubscribing
+        assert await calls.get() == ("subscribe", ["b"])
+        await client.wait_until_ready()
+    [warning] = warnings(caplog)
+    assert f"unsubscribe in {limit} seconds, as releases before 1.0.1 do" in warning
 
 
 async def test_a_topic_removed_while_connecting_leaves_a_server_without_unsubscribe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    Waits(monkeypatch)
-    monkeypatch.setattr(UNSUBSCRIBE_TIMEOUT, 0.1)
+    clock = Clock(monkeypatch)
     proceed = asyncio.Event()
     async with (
-        server_without_unsubscribe(proceed) as (url, subscribed),
-        asyncio.timeout(SOON),
+        server_without_unsubscribe(proceed) as (url, calls),
         PubSubClient(["a", "b"], ignore, server_uri=url) as client,
     ):
-        assert await subscribed.get() == ["a", "b"]
+        assert await calls.get() == ("subscribe", ["a", "b"])
         await client.unsubscribe("a")
         proceed.set()
-        assert await subscribed.get() == ["b"]
+        assert await calls.get() == ("unsubscribe", ["a"])
+        clock.advance(30)
+        assert await calls.get() == ("subscribe", ["b"])
         await client.wait_until_ready()
 
 
 async def test_a_callback_that_unsubscribes_is_cancelled_when_the_connection_closes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    Waits(monkeypatch)
-    monkeypatch.setattr(UNSUBSCRIBE_TIMEOUT, 0.1)
+    clock = Clock(monkeypatch)
     outcomes: list[type[BaseException]] = []
 
     async def drop(topic: str, data: object = None) -> None:
@@ -1169,12 +1779,13 @@ async def test_a_callback_that_unsubscribes_is_cancelled_when_the_connection_clo
     proceed = asyncio.Event()
     proceed.set()
     async with (
-        server_without_unsubscribe(proceed, event=True) as (url, subscribed),
-        asyncio.timeout(SOON),
+        server_without_unsubscribe(proceed, event=True) as (url, calls),
         PubSubClient(["a", "b"], drop, server_uri=url) as client,
     ):
-        assert await subscribed.get() == ["a", "b"]
-        assert await subscribed.get() == ["b"]
+        assert await calls.get() == ("subscribe", ["a", "b"])
+        assert await calls.get() == ("unsubscribe", ["a"])
+        clock.advance(30)
+        assert await calls.get() == ("subscribe", ["b"])
         await client.wait_until_ready()
     assert outcomes == [asyncio.CancelledError]
 
@@ -1193,6 +1804,7 @@ async def test_a_started_client_that_ends_for_good_logs_an_error(
 async def test_each_connection_is_logged(
     app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    monkeypatch.setenv(MAX_WAIT, "7.5")
     Waits(monkeypatch)
     caplog.set_level(logging.INFO, "fastapi_ws_rpc.pubsub.PubSubClient")
     channels: asyncio.Queue[RpcChannel] = asyncio.Queue()
@@ -1208,6 +1820,11 @@ async def test_each_connection_is_logged(
         record.getMessage() for record in caplog.records if record.name.endswith(".PubSubClient")
     ]
     assert lines == [
+        # Once for the client, and not again when it reconnects.
+        (
+            "The client waits 7.5s at most to connect again, 5s after a refusal, "
+            "and 120s for the answer to subscribe"
+        ),
         f"Connected to {server}",
         f"Connecting to {server} again in 0.0s",
         f"Connected to {server}",
