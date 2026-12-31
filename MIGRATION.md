@@ -110,6 +110,11 @@ line without a traceback. It names the exception type and the line of your code 
 - **Readiness.** The client is ready once the server accepted its topics. If the server refuses
   them, the connection closes and the client tries again after a wait. With `retry_config=False`
   the client ends with `SubscriptionsRefusedError`.
+- **Silent servers.** Since 2.0.3 a server has 30 seconds to answer `subscribe`, or the time in
+  `default_response_timeout`. Then the client closes the connection and connects again, and
+  `await client.subscribe(...)` raises `RpcChannelClosedException`. Before, the client waited
+  forever. With `default_response_timeout` that call raised `TimeoutError` and left the connection
+  open.
 - **Failures.** `await client.wait_until_ready()` raises `PubSubClientInvalidStateException` when
   the client ended because its connection failed, or when it is disconnected or cancelled during
   the wait.

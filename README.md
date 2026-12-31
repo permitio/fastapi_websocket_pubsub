@@ -136,6 +136,11 @@ again whenever the connection ends.
   seconds. The waits start again from up to 1 second once a connection worked. A connect callback
   that raises an exception has such waits of its own, unless it failed because the connection was
   lost.
+- **Silent servers.** If the server does not answer `subscribe` or `unsubscribe` within 30 seconds,
+  the client logs a warning, closes the connection and connects again. While the client connects,
+  this counts as a failed attempt. If your server needs more time, pass a higher
+  `default_response_timeout` to `PubSubClient`. It holds for `publish` too, which has no limit
+  otherwise.
 - **Refusals.** When the server refuses the client, with status 401 or 403 or with close code 1008
   (refused) or 1013 (try again later), the waits grow in the same way, with a limit of 5 seconds.
   After status 401 or 403 the wait counts from the start of the attempt, so the time that the

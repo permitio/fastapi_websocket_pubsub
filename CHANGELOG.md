@@ -20,6 +20,10 @@ for changes to Python support and broker dependencies. Dates below are first upl
   and 30 seconds after close code 1008 or 1013.
 - After a handshake refused with status 401 or 403 the wait counts from the start of that attempt,
   not from its end. A server that holds its refusal back no longer makes the wait longer.
+- A server that does not answer `subscribe` no longer keeps the client waiting forever. After 30
+  seconds, or after `default_response_timeout`, the client logs a warning, closes the connection and
+  connects again, as it does for `unsubscribe`. `await client.subscribe(...)` then raises
+  `RpcChannelClosedException`. With `default_response_timeout` it raised `TimeoutError` before.
 - The environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS`
   set other limits than these 10 and 5 seconds, from 1 to 3600. A client reads them when it starts
   and logs both limits. A low limit brings all clients back at almost the same moment after an
