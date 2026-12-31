@@ -137,6 +137,14 @@ def test_the_waits_go_on_after_a_day_of_failures(failure: End) -> None:
     assert [wait_after(backoff, failure) for _ in range(10_000)][3:] == [7.5] * 9_997
 
 
+def test_a_long_wait_for_the_answer_does_not_start_the_waits_anew() -> None:
+    # Only a connection that the server answered does, however long it kept the client waiting.
+    unanswered = End(lasted=120, code=1011, closed=True)
+    assert waits_after([unanswered] * 6) == [1, 2, 4, 8, 10, 10]
+    refused_late = End(lasted=120, code=1008, closed=True)
+    assert waits_after([refused_late] * 5) == [1, 2, 4, 5, 5]
+
+
 def test_errors_of_the_client_wait_ten_seconds_at_most() -> None:
     assert waits_after([FAILED_CALLBACK] * 7) == [1, 2, 4, 8, 10, 10, 10]
     # They have a wait after a minute too, but the ones before it no longer count.

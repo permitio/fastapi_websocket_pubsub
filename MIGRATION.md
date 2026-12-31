@@ -111,8 +111,9 @@ line without a traceback. It names the exception type and the line of your code 
 - **Readiness.** The client is ready once the server accepted its topics. If the server refuses
   them, the connection closes and the client tries again after a wait. With `retry_config=False`
   the client ends with `SubscriptionsRefusedError`.
-- **Silent servers.** Since 2.0.3 a server has 30 seconds to answer `subscribe`, or the time in
-  `default_response_timeout`. Then the client closes the connection and connects again, and
+- **Silent servers.** Since 2.0.3 a server has 120 seconds to answer `subscribe`. The environment
+  variable `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` sets another limit, and `default_response_timeout`
+  goes before both. Then the client closes the connection and connects again, and
   `await client.subscribe(...)` raises `RpcChannelClosedException`. Before, the client waited
   forever. With `default_response_timeout` that call raised `TimeoutError` and left the connection
   open.

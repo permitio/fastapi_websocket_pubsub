@@ -138,11 +138,11 @@ again whenever the connection ends.
   seconds. The waits start again from up to 1 second once a connection worked. A connect callback
   that raises an exception has such waits of its own, unless it failed because the connection was
   lost.
-- **Silent servers.** If the server does not answer `subscribe` or `unsubscribe` within 30 seconds,
-  the client logs a warning, closes the connection and connects again. While the client connects,
-  this counts as a failed attempt. If your server needs more time, pass a higher
-  `default_response_timeout` to `PubSubClient`. It holds for `publish` too, which has no limit
-  otherwise.
+- **Silent servers.** If the server does not answer `subscribe` within 120 seconds, or `unsubscribe`
+  within 30, the client logs a warning, closes the connection and connects again. While the client
+  connects, this counts as a failed attempt. You can [set the 120 seconds][limits]. If you pass
+  `default_response_timeout` to `PubSubClient`, it replaces both limits, and holds for `publish`
+  too, which has no limit otherwise.
 - **Refusals.** When the server refuses the client, with status 401 or 403 or with close code 1008
   (refused) or 1013 (try again later), the waits grow in the same way, with a limit of 5 seconds.
   After status 401 or 403 the wait counts from the start of the attempt, so the time that the
@@ -165,27 +165,31 @@ again whenever the connection ends.
 
 ### Limit the waits
 
-Two environment variables set the longest waits before the client connects again. Each client reads
-them when it starts, and logs both limits in one line of level `INFO`.
+Three environment variables limit how long the client waits. Each client reads them when it starts,
+and logs all three limits in one line of level `INFO`.
 
 | Variable | Default | Range | Longest wait in seconds |
 | --- | --- | --- | --- |
 | `WS_PUBSUB_MAX_WAIT_SECONDS` | 10 | 1 to 3600 | While the server does not answer, and after a failed connect callback |
 | `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` | 5 | 1 to 3600 | After a refusal: status 401 or 403, or close code 1008 or 1013 |
+| `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` | 120 | 1 to 3600 | For the answer to `subscribe`, on an open connection |
 
-- **Growth.** A limit only ends the growth of the waits. With 20 they go up to 1, 2, 4, 8, 16 and
-  then 20 seconds.
-- **Values.** Fractions such as `7.5` are allowed, and neither limit depends on the other. An empty
+- **Growth.** The first two limits only end the growth of the waits. With 20 they go up to 1, 2, 4,
+  8, 16 and then 20 seconds. The third one is the same for every attempt.
+- **Slow servers.** After a restart, a server may need long to answer all the clients that return at
+  once. Set the third limit higher than that. A client that gives up asks again, which adds to the
+  load.
+- **Values.** Fractions such as `7.5` are allowed, and no limit depends on another. An empty
   variable counts as unset. For any other value the client logs a warning and uses the default.
 - **Low values.** When a server closes, all its clients try again at once, whatever the limits are.
-  With a low limit they also come back at almost the same moment after an outage.
+  With a low first limit they also come back at almost the same moment after an outage.
 - **Refused clients.** They try again until the server accepts them. If that is too much load for
   the server, raise the limit after a refusal. A client whose token was repaired then comes back
   later. A server that holds back its status 401 or 403 for longer than the wait gets the next
   attempt within 1 second after it.
 - **Your own retries.** With `retry_config`, your Tenacity options set the waits between the
-  attempts to connect, also after a refused handshake or refused topics. The variables then hold
-  only for the wait after an open connection ended with a refusal or an error.
+  attempts to connect, also after a refused handshake or refused topics. The first two variables
+  then hold only for the wait after an open connection ended with a refusal or an error.
 
 ## Configure a server
 

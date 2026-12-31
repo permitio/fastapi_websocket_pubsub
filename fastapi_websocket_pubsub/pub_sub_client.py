@@ -44,15 +44,18 @@ MIN_WAIT_SECONDS = 0.1
 MAX_WAIT_SECONDS = 10
 # After a refusal. A repaired token or key lets the client in again within this time.
 MAX_REFUSAL_WAIT_SECONDS = 5
-# Environment variables that replace the two limits above.
+# For the answer to subscribe. A server that starts again and gets all its clients back at once may
+# answer the last ones late. To drop them then would only add to its load.
+SUBSCRIBE_TIMEOUT_SECONDS = 120
+# Environment variables that replace the three limits above.
 MAX_WAIT_VARIABLE = "WS_PUBSUB_MAX_WAIT_SECONDS"
 MAX_REFUSAL_WAIT_VARIABLE = "WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS"
+SUBSCRIBE_TIMEOUT_VARIABLE = "WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS"
 # The first wait goes up to 1 second, whatever the limit is.
 LOWEST_LIMIT_SECONDS = 1
 # A higher one, such as a value meant as milliseconds, would keep a client away for hours.
 HIGHEST_LIMIT_SECONDS = 3600
-# For the answer to subscribe and unsubscribe, unless default_response_timeout is set.
-ANSWER_TIMEOUT = 30
+UNSUBSCRIBE_TIMEOUT = 30
 # For the ping that tells whether the connection was lost when a connect callback failed.
 LOSS_CHECK_TIMEOUT = 1
 POLICY_VIOLATION = 1008
@@ -157,7 +160,7 @@ class _Backoff:
         short = lasted < SETTLED_SECONDS
         if answered and not refused:
             self._unanswered = 0
-        if served or not short:
+        if served or (answered and not short):
             self._unanswered = self._failed = 0
         if served:
             again = short and self._was_short
@@ -223,9 +226,10 @@ class PubSubClient:
     the one before it was short too. After failed attempts and refusals it waits longer each time.
     The environment variables WS_PUBSUB_MAX_WAIT_SECONDS and WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS
     set the longest of these waits. The defaults are 10 seconds, and 5 seconds after a refusal.
-    The client reads them when it starts. Each takes a number from 1 to 3600. After status 401 or
-    403 the wait counts from the start of the refused attempt, but a random one of up to 1 second
-    always stays.
+    WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS sets how long the server may take to answer subscribe, 120
+    seconds by default. The client reads them when it starts. Each takes a number from 1 to 3600.
+    After status 401 or 403 the wait counts from the start of the refused attempt, but a random one
+    of up to 1 second always stays.
 
     Args:
         topics: Initial topics to subscribe to on every connection.
@@ -278,6 +282,7 @@ class PubSubClient:
         self._answered = False
         # Whether a connect callback failed, and not because the connection was lost.
         self._callback_failed = False
+        self._subscribe_timeout: float = SUBSCRIBE_TIMEOUT_SECONDS
         # The connection whose server has not accepted the topics yet.
         self._subscribing: RpcChannel | None = None
         if topics is not None and topics:
@@ -409,9 +414,15 @@ class PubSubClient:
         max_refusal_wait = _limit_from_environment(
             MAX_REFUSAL_WAIT_VARIABLE, MAX_REFUSAL_WAIT_SECONDS
         )
+        self._subscribe_timeout = _limit_from_environment(
+            SUBSCRIBE_TIMEOUT_VARIABLE, SUBSCRIBE_TIMEOUT_SECONDS
+        )
+        own_timeout = self._connect_kwargs.get("default_response_timeout")
+        if own_timeout is not None:
+            self._subscribe_timeout = own_timeout
         get_logger("PubSubClient").info(
-            f"The client waits {max_wait:g}s at most to connect again, and "
-            f"{max_refusal_wait:g}s after a refusal"
+            f"The client waits {max_wait:g}s at most to connect again, {max_refusal_wait:g}s after "
+            f"a refusal, and {self._subscribe_timeout:g}s for the answer to subscribe"
         )
         backoff = _Backoff(max_wait, max_refusal_wait)
         while True:
@@ -578,9 +589,9 @@ class PubSubClient:
 
         Await the result: a client that is ready asks the server for a new topic only then. The
         client keeps the topic and subscribes to it on every connection. A server that refuses
-        it closes each of them, until the application unsubscribes the topic. After 30 seconds
+        it closes each of them, until the application unsubscribes the topic. After 120 seconds
         without an answer, or after default_response_timeout, the client closes the connection
-        and connects again.
+        and connects again. WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS replaces the 120 seconds.
 
         Args:
             topic: A topic, or ALL_TOPICS for every topic.
@@ -630,14 +641,16 @@ class PubSubClient:
             return self._ask(self._rpc_channel, "unsubscribe", topics)
         return _Completed()
 
-    @staticmethod
     async def _ask(
-        channel: RpcChannel, method: Literal["subscribe", "unsubscribe"], topics: "list[Topic]"
+        self,
+        channel: RpcChannel,
+        method: Literal["subscribe", "unsubscribe"],
+        topics: "list[Topic]",
     ) -> "RpcResponse[bool]":
         """Call a method of the server, and close the connection if it does not answer in time."""
         limit = channel.default_response_timeout
         if limit is None:
-            limit = ANSWER_TIMEOUT
+            limit = self._subscribe_timeout if method == "subscribe" else UNSUBSCRIBE_TIMEOUT
         try:
             answer = await channel.call(method, {"topics": topics}, timeout=limit)
         except TimeoutError as failure:
@@ -646,7 +659,7 @@ class PubSubClient:
             # of this client, without a reply and without a close.
             hint = ", as releases before 1.0.1 do" if method == "unsubscribe" else ""
             get_logger("PubSubClient").warning(
-                f"{problem} in {limit} seconds{hint}. Connecting again"
+                f"{problem} in {limit:g} seconds{hint}. Connecting again"
             )
             # After a normal close, the RPC client would log a warning of its own.
             await channel.close(INTERNAL_ERROR, f"no answer to {method}")

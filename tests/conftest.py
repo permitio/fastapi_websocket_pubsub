@@ -33,6 +33,7 @@ def _default_waits(_no_leftovers: None, monkeypatch: pytest.MonkeyPatch) -> None
     """
     monkeypatch.delenv("WS_PUBSUB_MAX_WAIT_SECONDS", raising=False)
     monkeypatch.delenv("WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS", raising=False)
+    monkeypatch.delenv("WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS", raising=False)
 
 
 @pytest.fixture

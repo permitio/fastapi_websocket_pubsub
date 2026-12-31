@@ -1041,6 +1041,7 @@ async def test_a_failed_callback_does_not_wait_for_a_server_that_is_silent(
 
 MAX_WAIT = "WS_PUBSUB_MAX_WAIT_SECONDS"
 MAX_REFUSAL_WAIT = "WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS"
+SUBSCRIBE_TIMEOUT = "WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS"
 DEFAULT_WAITS = [1, 2, 4, 8, 10, 10, 10]
 DEFAULT_REFUSAL_WAITS = [1, 2, 4, 5, 5, 5, 5]
 DOUBLED_UP_TO_AN_HOUR = [2**failures for failures in range(12)] + [3600, 3600]
@@ -1119,10 +1120,15 @@ async def test_a_mistake_in_a_variable_keeps_the_default(
     PubSubEndpoint().register_route(app)
     monkeypatch.setenv(MAX_WAIT, value)
     monkeypatch.setenv(MAX_REFUSAL_WAIT, value)
+    monkeypatch.setenv(SUBSCRIBE_TIMEOUT, value)
     waits = Waits(monkeypatch)
     async with PubSubClient(server_uri=uri) as client:
         await client.wait_until_ready()
-    assert warnings(caplog) == [mistake(MAX_WAIT, 10), mistake(MAX_REFUSAL_WAIT, 5)]
+    assert warnings(caplog) == [
+        mistake(MAX_WAIT, 10),
+        mistake(MAX_REFUSAL_WAIT, 5),
+        mistake(SUBSCRIBE_TIMEOUT, 120),
+    ]
     unavailable, forbidden = HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.FORBIDDEN
     assert await waits_of_a_client(waits, unavailable, 7) == DEFAULT_WAITS
     assert await waits_of_a_client(waits, forbidden, 7) == DEFAULT_REFUSAL_WAITS
@@ -1544,13 +1550,26 @@ async def server_without_unsubscribe(
             proceed.set()  # The server waits for its connections.
 
 
-@pytest.mark.parametrize(("own_limit", "limit"), [(None, 30), (5, 5), (45, 45)])
+@pytest.mark.parametrize(
+    ("variable", "own_limit", "limit"),
+    [
+        ("", None, 120),
+        ("7.5", None, 7.5),
+        ("3600", None, 3600),
+        # The limit of the application for every call goes first.
+        ("", 5, 5),
+        ("7.5", 200, 200),
+    ],
+)
 async def test_a_server_that_does_not_answer_subscribe_is_left(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    variable: str,
     own_limit: float | None,
     limit: float,
 ) -> None:
+    monkeypatch.setenv(SUBSCRIBE_TIMEOUT, variable)
+    caplog.set_level(logging.INFO)
     clock = Clock(monkeypatch)
     async with (
         server_without_unsubscribe(asyncio.Event()) as (url, calls),
@@ -1561,12 +1580,14 @@ async def test_a_server_that_does_not_answer_subscribe_is_left(
             clock.advance(limit)
         assert await calls.get() == ("subscribe", ["a"])
         assert not client.is_ready()
+        # The limit stays the same, and the waits grow as after other attempts without an answer.
         assert clock.longest == [1, 2, 4, 8]
         warning = f"The server did not answer subscribe in {limit} seconds. Connecting again"
         assert warnings(caplog) == [warning] * 4
+        assert f"and {limit}s for the answer to subscribe" in caplog.text
 
 
-@pytest.mark.parametrize(("own_limit", "seconds"), [(None, 29), (45, 44)])
+@pytest.mark.parametrize(("own_limit", "seconds"), [(None, 119), (200, 199)])
 async def test_a_slow_answer_to_subscribe_is_awaited(
     monkeypatch: pytest.MonkeyPatch, own_limit: float | None, seconds: float
 ) -> None:
@@ -1599,7 +1620,7 @@ async def test_a_later_subscribe_without_an_answer_ends_the_connection(
         proceed.clear()
         subscribing = asyncio.ensure_future(client.subscribe("late", ignore))
         assert await calls.get() == ("subscribe", ["late"])
-        clock.advance(30)
+        clock.advance(120)
         with pytest.raises(RpcChannelClosedException, match="did not answer subscribe"):
             await subscribing
         proceed.set()
@@ -1714,7 +1735,10 @@ async def test_each_connection_is_logged(
     ]
     assert lines == [
         # Once for the client, and not again when it reconnects.
-        "The client waits 7.5s at most to connect again, and 5s after a refusal",
+        (
+            "The client waits 7.5s at most to connect again, 5s after a refusal, "
+            "and 120s for the answer to subscribe"
+        ),
         f"Connected to {server}",
         f"Connecting to {server} again in 0.0s",
         f"Connected to {server}",

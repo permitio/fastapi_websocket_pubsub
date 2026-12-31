@@ -21,13 +21,14 @@ for changes to Python support and broker dependencies. Dates below are first upl
 - After a handshake refused with status 401 or 403 the wait counts from the start of that attempt,
   not from its end, so the time that a server holds its refusal back is part of the wait. A random
   wait of up to 1 second always stays, so that clients refused together do not come back together.
-- A server that does not answer `subscribe` no longer keeps the client waiting forever. After 30
+- A server that does not answer `subscribe` no longer keeps the client waiting forever. After 120
   seconds, or after `default_response_timeout`, the client logs a warning, closes the connection and
-  connects again, as it does for `unsubscribe`. `await client.subscribe(...)` then raises
-  `RpcChannelClosedException`. With `default_response_timeout` it raised `TimeoutError` before.
+  connects again. `await client.subscribe(...)` then raises `RpcChannelClosedException`. With
+  `default_response_timeout` it raised `TimeoutError` before.
 - The environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS`
-  set other limits than these 10 and 5 seconds, from 1 to 3600. A client reads them when it starts
-  and logs both limits. A low limit brings all clients back at almost the same moment after an
+  set other limits than these 10 and 5 seconds, and `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` another
+  one than the 120 seconds. Each takes a number from 1 to 3600. A client reads them when it starts
+  and logs the limits. A low first limit brings all clients back at almost the same moment after an
   outage.
 
 ## 2.0.2 · 2026-12-30
