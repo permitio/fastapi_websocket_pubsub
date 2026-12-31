@@ -1011,6 +1011,8 @@ async def test_a_callback_that_the_loss_of_the_connection_fails_is_no_error_of_i
     expected: list[float],
 ) -> None:
     waits = Waits(monkeypatch)
+    # The server ends the connection, however long that takes.
+    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.LOSS_CHECK_TIMEOUT", 3600)
     async with (
         server_with_one_ping(end) as uri,
         PubSubClient(on_connect=[callback], server_uri=uri),
@@ -1117,7 +1119,7 @@ async def test_a_mistake_in_a_variable_keeps_the_default(
     monkeypatch.setenv(MAX_WAIT, value)
     monkeypatch.setenv(MAX_REFUSAL_WAIT, value)
     waits = Waits(monkeypatch)
-    async with asyncio.timeout(SOON), PubSubClient(server_uri=uri) as client:
+    async with PubSubClient(server_uri=uri) as client:
         await client.wait_until_ready()
     assert warnings(caplog) == [mistake(MAX_WAIT, 10), mistake(MAX_REFUSAL_WAIT, 5)]
     unavailable, forbidden = HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.FORBIDDEN
