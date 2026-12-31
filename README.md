@@ -140,7 +140,8 @@ again whenever the connection ends.
   lost.
 - **Silent servers.** If the server does not answer `subscribe` within 120 seconds, or `unsubscribe`
   within 30, the client logs a warning, closes the connection and connects again. While the client
-  connects, this counts as a failed attempt. You can [set the 120 seconds][limits]. If you pass
+  connects, this counts as a failed attempt. If your server is slower, set the variable
+  `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` to [more than 120][limits]. If you pass
   `default_response_timeout` to `PubSubClient`, it replaces both limits, and holds for `publish`
   too, which has no limit otherwise.
 - **Refusals.** When the server refuses the client, with status 401 or 403 or with close code 1008
@@ -177,8 +178,8 @@ and logs all three limits in one line of level `INFO`.
 - **Growth.** The first two limits only end the growth of the waits. With 20 they go up to 1, 2, 4,
   8, 16 and then 20 seconds. The third one is the same for every attempt.
 - **Slow servers.** After a restart, a server may need long to answer all the clients that return at
-  once. Set the third limit higher than that. A client that gives up asks again, which adds to the
-  load.
+  once. Set `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` higher than that. A client that gives up asks
+  again, which adds to the load.
 - **Values.** Fractions such as `7.5` are allowed, and no limit depends on another. An empty
   variable counts as unset. For any other value the client logs a warning and uses the default.
 - **Low values.** When a server closes, all its clients try again at once, whatever the limits are.

@@ -1555,9 +1555,12 @@ async def server_without_unsubscribe(
     [
         ("", None, 120),
         ("7.5", None, 7.5),
+        # A connection of 60 seconds or more lasted, but one without an answer did not work.
+        ("60", None, 60),
         ("3600", None, 3600),
         # The limit of the application for every call goes first.
         ("", 5, 5),
+        ("", 60, 60),
         ("7.5", 200, 200),
     ],
 )
@@ -1585,6 +1588,21 @@ async def test_a_server_that_does_not_answer_subscribe_is_left(
         warning = f"The server did not answer subscribe in {limit} seconds. Connecting again"
         assert warnings(caplog) == [warning] * 4
         assert f"and {limit}s for the answer to subscribe" in caplog.text
+
+
+@pytest.mark.parametrize("own_limit", [None, 5])
+async def test_without_retries_a_missing_answer_to_subscribe_ends_the_client(
+    monkeypatch: pytest.MonkeyPatch, own_limit: float | None
+) -> None:
+    clock = Clock(monkeypatch)
+    async with server_without_unsubscribe(asyncio.Event()) as (url, calls):
+        client = PubSubClient(["a"], ignore, retry_config=False, default_response_timeout=own_limit)
+        running = asyncio.create_task(client.run(url))
+        assert await calls.get() == ("subscribe", ["a"])
+        clock.advance(own_limit or 120)
+        with pytest.raises(RpcChannelClosedException):
+            await running
+        assert calls.empty()
 
 
 @pytest.mark.parametrize(("own_limit", "seconds"), [(None, 119), (200, 199)])

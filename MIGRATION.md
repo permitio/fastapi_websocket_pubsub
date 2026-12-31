@@ -114,9 +114,10 @@ line without a traceback. It names the exception type and the line of your code 
 - **Silent servers.** Since 2.0.3 a server has 120 seconds to answer `subscribe`. The environment
   variable `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` sets another limit, and `default_response_timeout`
   goes before both. Then the client closes the connection and connects again, and
-  `await client.subscribe(...)` raises `RpcChannelClosedException`. Before, the client waited
-  forever. With `default_response_timeout` that call raised `TimeoutError` and left the connection
-  open.
+  `await client.subscribe(...)` raises `RpcChannelClosedException`. With `retry_config=False`,
+  `run()` raises it too if the answer is missing while the client connects. Before, the client
+  waited forever. With `default_response_timeout`, `await client.subscribe(...)` raised
+  `TimeoutError` and left the connection open.
 - **Failures.** `await client.wait_until_ready()` raises `PubSubClientInvalidStateException` when
   the client ended because its connection failed, or when it is disconnected or cancelled during
   the wait.
