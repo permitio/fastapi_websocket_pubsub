@@ -15,12 +15,13 @@ for changes to Python support and broker dependencies. Dates below are first upl
 - A connect callback that raises an exception has waits of its own, of 10 seconds at most. If it
   fails because the connection was lost, for example during a request over HTTP to the same server,
   the client connects again at once.
-- After a handshake that the server refused with status 401 or 403 the limit is 30 seconds, as after
-  close code 1008 or 1013. In 2.0.2 it was 120 seconds.
+- After a refusal the client also waits 10 seconds at most, so a client whose token was repaired
+  comes back sooner. In 2.0.2 the limit was 120 seconds after a handshake refused with status 401 or
+  403, and 30 seconds after close code 1008 or 1013.
 - The environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS`
-  set other limits than these 10 and 30 seconds, from 1 to 3600. A client reads them when it starts
-  and logs both limits. A low limit brings all clients back at almost the same moment after an
-  outage.
+  set other limits than these 10 seconds, the second one after a refusal. Both take 1 to 3600. A
+  client reads them when it starts and logs both limits. A low limit brings all clients back at
+  almost the same moment after an outage.
 
 ## 2.0.2 · 2026-12-30
 

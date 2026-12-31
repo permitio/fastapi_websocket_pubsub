@@ -137,8 +137,8 @@ again whenever the connection ends.
   that raises an exception has such waits of its own, unless it failed because the connection was
   lost.
 - **Refusals.** When the server refuses the client, with status 401 or 403 or with close code 1008
-  (refused) or 1013 (try again later), the waits grow in the same way, with a limit of 30 seconds.
-  You can [set other limits][limits].
+  (refused) or 1013 (try again later), the waits grow in the same way, also with a limit of 10
+  seconds. You can [set each of the two limits][limits].
 - **Configuration errors.** Only an error in the configuration ends the client: an invalid URI, an
   unknown connection option or a missing extra.
 - **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to
@@ -161,7 +161,7 @@ them when it starts, and logs both limits in one line of level `INFO`.
 | Variable | Default | Range | Longest wait in seconds |
 | --- | --- | --- | --- |
 | `WS_PUBSUB_MAX_WAIT_SECONDS` | 10 | 1 to 3600 | While the server does not answer, and after a failed connect callback |
-| `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` | 30 | 1 to 3600 | After a refusal: status 401 or 403, or close code 1008 or 1013 |
+| `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` | 10 | 1 to 3600 | After a refusal: status 401 or 403, or close code 1008 or 1013 |
 
 - **Growth.** A limit only ends the growth of the waits. With 20 they go up to 1, 2, 4, 8, 16 and
   then 20 seconds.
@@ -169,6 +169,9 @@ them when it starts, and logs both limits in one line of level `INFO`.
   variable counts as unset. For any other value the client logs a warning and uses the default.
 - **Low values.** When a server closes, all its clients try again at once, whatever the limits are.
   With a low limit they also come back at almost the same moment after an outage.
+- **Refused clients.** They try again until the server accepts them. If that is too much load for
+  the server, raise the limit after a refusal. A client whose token was repaired then comes back
+  later.
 - **Your own retries.** With `retry_config`, your Tenacity options set the waits between the
   attempts to connect, also after a refused handshake or refused topics. The variables then hold
   only for the wait after an open connection ended with a refusal or an error.

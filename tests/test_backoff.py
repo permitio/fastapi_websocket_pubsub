@@ -142,8 +142,8 @@ def test_errors_of_the_client_and_missing_answers_have_their_own_counts() -> Non
 
 
 @pytest.mark.parametrize("refusal", REFUSALS)
-def test_a_refused_client_waits_thirty_seconds_at_most(refusal: End) -> None:
-    assert waits_after([refusal] * 8) == [1, 2, 4, 8, 16, 30, 30, 30]
+def test_a_refused_client_waits_ten_seconds_at_most(refusal: End) -> None:
+    assert waits_after([refusal] * 8) == [1, 2, 4, 8, 10, 10, 10, 10]
 
 
 @pytest.mark.parametrize("refusal", REFUSALS)
@@ -175,7 +175,7 @@ def test_a_refusal_after_a_minute_still_has_a_wait(code: int) -> None:
         ([LOST] * 20, [0] + [1] * 19),
         # It drops each client before it answers.
         ([CLOSED_BEFORE_THE_ANSWER] * 20, [1, 2, 4, 8] + [10] * 16),
-        ([REFUSED_HANDSHAKE] * 20, [1, 2, 4, 8, 16] + [30] * 15),
+        ([REFUSED_HANDSHAKE] * 20, [1, 2, 4, 8] + [10] * 16),
         # It does both in turns.
         ([LOST, NO_ANSWER] * 10, [0] + [1] * 19),
         # A connect callback of the client fails each time, or every second time.
@@ -192,7 +192,7 @@ def test_a_server_that_fails_for_ever_is_not_asked_in_a_tight_loop(
 def test_every_wait_is_within_the_limit_of_its_kind(drawn: list[tuple[float, float]]) -> None:
     order = Random(0)  # noqa: S311 - the order of a test, not a secret.
     longest = {"served": 0.0, "own error": 0.0, "no answer": 0.0, "refused": 0.0}
-    backoff = _Backoff()
+    backoff = _Backoff(max_refusal_wait=30)
     for _ in range(20_000):
         end = End(
             lasted=order.choice([0.2, 5, 59.9, 60, 3600]),
