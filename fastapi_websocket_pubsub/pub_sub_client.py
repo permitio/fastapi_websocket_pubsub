@@ -151,7 +151,7 @@ class _Backoff:
         On a longer one, such as when a token expires, it is an ordinary close.
 
         Args:
-            lasted: Seconds that the connection was open, 0 if it never was.
+            lasted: Seconds that the connection worked, 0 if it never did.
             close_code: Code the connection closed with, if any.
             answered: Whether the server accepted the topics of the client.
             closed: Whether a close or a loss ended it, and not another error.
@@ -165,7 +165,10 @@ class _Backoff:
             again = short and self._was_short
             self._was_short = short
             return self._random_wait(1) if again else 0
-        if answered and not refused:
+        if answered and not short:
+            # Another error ended it, such as a message that the client cannot read.
+            self._unanswered = self._failed = 0
+        elif answered and not refused:
             self._unanswered = 0
         if refused:
             longest = min(2 ** (self._unanswered + self._failed), self._max_refusal_wait)
@@ -279,8 +282,8 @@ class PubSubClient:
         self._failure: Exception | None = None
         self._rpc_channel: RpcChannel | None = None
         self._running_callbacks: set[object] = set()
-        self._opened_at: float | None = None
-        self._answered = False
+        self._opened = False
+        self._answered_at: float | None = None
         # Whether a connect callback failed, and not because the connection was lost.
         self._callback_failed = False
         self._subscribe_timeout: float = SUBSCRIBE_TIMEOUT_SECONDS
@@ -440,9 +443,9 @@ class PubSubClient:
                 ],
                 **self._connect_kwargs,
             )
-            self._opened_at = None
+            self._opened = False
             self._subscribing = None
-            self._answered = False
+            self._answered_at = None
             connected = False
             error: Exception | None = None
             started = asyncio.get_running_loop().time()
@@ -469,7 +472,7 @@ class PubSubClient:
             wait = backoff.next_wait(
                 self._lasted(),
                 self._close_code(client),
-                answered=self._answered,
+                answered=self._answered_at is not None,
                 closed=closed,
                 handshake_refused=self._handshake_refused(error),
                 took=asyncio.get_running_loop().time() - started,
@@ -507,10 +510,14 @@ class PubSubClient:
             raise SubscriptionsRefusedError(msg) from failure
 
     def _lasted(self) -> float:
-        """Return for how many seconds the last connection was open."""
-        if self._opened_at is None:
+        """Return for how many seconds the last connection worked.
+
+        It works once the server accepted the topics, and never did if a connect callback
+        failed: one that takes long to fail must not end the growth of the waits.
+        """
+        if self._answered_at is None or self._callback_failed:
             return 0
-        return asyncio.get_running_loop().time() - self._opened_at
+        return asyncio.get_running_loop().time() - self._answered_at
 
     @staticmethod
     def _close_code(client: WebSocketRpcClient) -> int | None:
@@ -522,18 +529,18 @@ class PubSubClient:
     def _handshake_refused(self, error: Exception | None) -> bool:
         """Return whether the server answered the handshake with status 401 or 403."""
         # Later errors can be those of a connect callback, which may have a status of their own.
-        if self._opened_at is not None:
+        if self._opened:
             return False
         # The error of websockets has the response, and the one of websocket-client the status.
         status = getattr(getattr(error, "response", error), "status_code", None)
         return status in REFUSED_HANDSHAKES
 
     async def _primary_on_connect(self, channel: RpcChannel) -> None:
-        self._opened_at = asyncio.get_running_loop().time()
+        self._opened = True
         self._callback_failed = False
         self._rpc_channel = channel
         await self._subscribe_all(channel)
-        self._answered = True
+        self._answered_at = asyncio.get_running_loop().time()
         self._ready_event.set()
         callbacks = [partial(self._run_callback, callback) for callback in self._on_connect]
         try:

@@ -902,19 +902,81 @@ async def test_failed_attempts_do_not_count_once_the_server_answered(
     assert waits.longest[: len(expected)] == expected
 
 
-async def test_a_callback_that_fails_on_a_settled_connection_still_waits(
+async def test_a_callback_that_takes_long_to_fail_has_growing_waits_too(
     app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     PubSubEndpoint().register_route(app)
-    waits = Waits(monkeypatch)
-    monkeypatch.setattr("fastapi_websocket_pubsub.pub_sub_client.SETTLED_SECONDS", 0)
+    clock = Clock(monkeypatch)
 
     async def fail(_client: PubSubClient, _channel: "RpcChannel") -> None:
+        clock.advance(100)
         raise KeyError
 
-    async with asyncio.timeout(5), PubSubClient(on_connect=[fail], server_uri=uri):
-        await waits.until(3)
-    assert waits.longest[:3] == [1, 2, 4]
+    async with PubSubClient(on_connect=[fail], server_uri=uri):
+        await clock.until(3)
+    assert clock.longest[:3] == [1, 2, 4]
+
+
+@pytest.mark.parametrize(("worked", "expected"), [(4, [1, 2, 4]), (100, [1, 1, 1])])
+async def test_a_message_that_the_client_cannot_read_ends_a_connection_that_worked(
+    monkeypatch: pytest.MonkeyPatch, worked: float, expected: list[float]
+) -> None:
+    clock = Clock(monkeypatch)
+    connected: asyncio.Queue[None] = asyncio.Queue()
+
+    async def on_connect(_client: PubSubClient, _channel: "RpcChannel") -> None:
+        connected.put_nowait(None)
+
+    async def answer_and_send_nonsense(connection: "ServerConnection") -> None:
+        call_id = json.loads(await connection.recv())["request"]["call_id"]
+        await connection.send(pong(call_id))
+        await connected.get()
+        clock.advance(worked)
+        await connection.send("nonsense")
+        await connection.wait_closed()
+
+    async with serve(answer_and_send_nonsense, "127.0.0.1", 0) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        uri = f"ws://127.0.0.1:{port}/pubsub"
+        async with PubSubClient(on_connect=[on_connect], server_uri=uri):
+            await clock.until(3)
+    assert clock.longest[:3] == expected
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"), [(1000, [1, 1, 1]), (1008, [1, 2, 4]), (1013, [1, 2, 4])]
+)
+async def test_the_time_until_the_server_answers_is_no_time_that_the_connection_worked(
+    monkeypatch: pytest.MonkeyPatch, code: int, expected: list[float]
+) -> None:
+    """As from a server with too much to do, which answers late and then closes at once."""
+    clock = Clock(monkeypatch)
+    connections = 0
+    enough = asyncio.Event()
+
+    async def answer_late_and_close(connection: "ServerConnection") -> None:
+        nonlocal connections
+        connections += 1
+        if connections == 5:
+            enough.set()
+        async for message in connection:
+            request = json.loads(message)["request"]
+            if request["method"] != "subscribe":
+                await connection.send(pong(request["call_id"]))
+                continue
+            clock.advance(100)
+            answer = {"result": True, "result_type": "bool", "call_id": request["call_id"]}
+            await connection.send(json.dumps({"response": answer}))
+            await connection.close(code, "")
+
+    async def ignore(**_kwargs: object) -> None: ...
+
+    async with serve(answer_late_and_close, "127.0.0.1", 0) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        uri = f"ws://127.0.0.1:{port}/pubsub"
+        async with PubSubClient(["paid"], ignore, server_uri=uri):
+            await enough.wait()
+    assert clock.longest[:3] == expected
 
 
 @pytest.mark.parametrize(

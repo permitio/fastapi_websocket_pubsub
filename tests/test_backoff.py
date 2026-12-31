@@ -32,7 +32,9 @@ CLOSED_BEFORE_THE_ANSWER = End(lasted=0.2, code=1006, closed=True)
 REFUSED_HANDSHAKE = End(handshake_refused=True)
 LOST = End(lasted=0.2, code=1006, answered=True, closed=True)
 LOST_LATER = replace(LOST, lasted=SETTLED_SECONDS)
-FAILED_CALLBACK = End(lasted=0.2, code=1011, answered=True)
+# The client gives 0 seconds for it, however long the callback took.
+FAILED_CALLBACK = End(code=1011, answered=True)
+UNREADABLE_MESSAGE = End(lasted=0.2, code=1007, answered=True)
 REFUSALS = [
     End(lasted=0.2, code=1008, answered=True, closed=True),
     End(lasted=0.2, code=1013, answered=True, closed=True),
@@ -40,7 +42,13 @@ REFUSALS = [
     End(lasted=0.2, code=1013, closed=True),
     REFUSED_HANDSHAKE,
 ]
-FAILURES = [NO_ANSWER, CLOSED_BEFORE_THE_ANSWER, FAILED_CALLBACK, *REFUSALS]
+FAILURES = [
+    NO_ANSWER,
+    CLOSED_BEFORE_THE_ANSWER,
+    FAILED_CALLBACK,
+    UNREADABLE_MESSAGE,
+    *REFUSALS,
+]
 
 
 def wait_after(backoff: _Backoff, end: End) -> float:
@@ -155,12 +163,20 @@ def test_a_long_wait_for_the_answer_does_not_start_the_waits_anew() -> None:
     assert waits_after([refused_late] * 5) == [1, 2, 4, 5, 5]
 
 
-@pytest.mark.parametrize("lasted", [0.2, SETTLED_SECONDS, 3600])
-def test_errors_of_the_client_wait_ten_seconds_at_most(lasted: float) -> None:
-    # However long a connect callback took to fail: a slow server is not asked more often.
-    failed = replace(FAILED_CALLBACK, lasted=lasted)
+@pytest.mark.parametrize("failed", [FAILED_CALLBACK, UNREADABLE_MESSAGE])
+def test_errors_of_the_client_wait_ten_seconds_at_most(failed: End) -> None:
     assert waits_after([failed] * 7) == [1, 2, 4, 8, 10, 10, 10]
     assert waits_after([failed] * 3 + [LOST, failed]) == [1, 2, 4, 0, 1]
+
+
+@pytest.mark.parametrize("lasted", [SETTLED_SECONDS, 3600])
+@pytest.mark.parametrize("code", [1007, 1008])
+def test_an_error_after_a_longer_connection_is_a_first_one(code: int, lasted: float) -> None:
+    later = replace(UNREADABLE_MESSAGE, lasted=lasted, code=code)
+    assert waits_after([later] * 3) == [1, 1, 1]
+    assert waits_after([NO_ANSWER, UNREADABLE_MESSAGE, UNREADABLE_MESSAGE, later]) == [1, 1, 2, 1]
+    # An attempt without an answer after it is a first one too.
+    assert waits_after([NO_ANSWER, NO_ANSWER, later, NO_ANSWER]) == [1, 2, 1, 1]
 
 
 def test_errors_of_the_client_and_missing_answers_have_their_own_counts() -> None:
@@ -238,7 +254,7 @@ def test_a_token_that_expires_on_an_open_connection_is_refused_with_the_usual_wa
     assert waits_after([expired] + [REFUSED_HANDSHAKE] * 5) == [0, 1, 2, 4, 5, 5]
     # Without a connection that worked in between, there is a wait each time.
     assert waits_after([replace(expired, answered=False)] * 5) == [1, 2, 4, 5, 5]
-    failed = replace(FAILED_CALLBACK, lasted=3600, code=1008)
+    failed = replace(FAILED_CALLBACK, code=1008)
     assert waits_after([failed] * 5) == [1, 2, 4, 5, 5]
 
 

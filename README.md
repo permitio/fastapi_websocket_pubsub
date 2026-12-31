@@ -136,8 +136,8 @@ again whenever the connection ends.
 - **Failed attempts.** The client retries every failure, including a refused handshake. It waits a
   random time of up to 1 second, then up to twice as long after each failure, with a limit of 10
   seconds. The waits start again from up to 1 second once a connection worked. A connect callback
-  that raises an exception has such waits of its own, unless it failed because the connection was
-  lost.
+  that raises an exception has such waits of its own, however long it took to fail, unless it
+  failed because the connection was lost.
 - **Silent servers.** If the server does not answer `subscribe` within 120 seconds, or `unsubscribe`
   within 30, the client logs a warning, closes the connection and connects again. While the client
   connects, this counts as a failed attempt. If your server is slower, set the variable
@@ -174,7 +174,7 @@ and logs all three limits in one line of level `INFO`.
 | Variable | Default | Range | Longest wait in seconds |
 | --- | --- | --- | --- |
 | `WS_PUBSUB_MAX_WAIT_SECONDS` | 10 | 1 to 3600 | While the server does not answer, and after a failed connect callback |
-| `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` | 5 | 1 to 3600 | After a refusal: status 401 or 403, or close code 1008 or 1013 |
+| `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` | 5 | 1 to 3600 | After a refusal: status 401 or 403, or close code 1008 or 1013 within 5 seconds |
 | `WS_PUBSUB_SUBSCRIBE_TIMEOUT_SECONDS` | 120 | 1 to 3600 | For the answer to `subscribe`, on an open connection |
 
 - **Growth.** The first two limits only end the growth of the waits. With 20 they go up to 1, 2, 4,
@@ -188,8 +188,9 @@ and logs all three limits in one line of level `INFO`.
   With a low first limit they also come back at almost the same moment after an outage.
 - **Refused clients.** They try again until the server accepts them. If that is too much load for
   the server, raise the limit after a refusal. A client whose token was repaired then comes back
-  later. A server that holds back its status 401 or 403 for longer than the wait gets the next
-  attempt within 1 second after it.
+  later. After close code 1008 or 1013 on a connection that worked for 5 seconds or more there is
+  no wait, whatever the limit is. A server that holds back its status 401 or 403 for longer than
+  the wait gets the next attempt within 1 second after it.
 - **Your own retries.** With `retry_config`, your Tenacity options set the waits between the
   attempts to connect, also after a refused handshake or refused topics. The first two variables
   then hold only for the wait after an open connection ended with a refusal or an error.
