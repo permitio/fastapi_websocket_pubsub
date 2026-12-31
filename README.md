@@ -137,8 +137,8 @@ again whenever the connection ends.
   that raises an exception has such waits of its own, unless it failed because the connection was
   lost.
 - **Refusals.** When the server refuses the client, with status 401 or 403 or with close code 1008
-  (refused) or 1013 (try again later), the waits grow in the same way, also with a limit of 10
-  seconds. You can [set each of the two limits][limits].
+  (refused) or 1013 (try again later), the waits grow in the same way, with a limit of 5 seconds.
+  You can [set each of the two limits][limits].
 - **Configuration errors.** Only an error in the configuration ends the client: an invalid URI, an
   unknown connection option or a missing extra.
 - **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to
@@ -161,7 +161,7 @@ them when it starts, and logs both limits in one line of level `INFO`.
 | Variable | Default | Range | Longest wait in seconds |
 | --- | --- | --- | --- |
 | `WS_PUBSUB_MAX_WAIT_SECONDS` | 10 | 1 to 3600 | While the server does not answer, and after a failed connect callback |
-| `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` | 10 | 1 to 3600 | After a refusal: status 401 or 403, or close code 1008 or 1013 |
+| `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` | 5 | 1 to 3600 | After a refusal: status 401 or 403, or close code 1008 or 1013 |
 
 - **Growth.** A limit only ends the growth of the waits. With 20 they go up to 1, 2, 4, 8, 16 and
   then 20 seconds.

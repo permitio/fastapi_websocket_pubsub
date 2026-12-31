@@ -142,8 +142,8 @@ def test_errors_of_the_client_and_missing_answers_have_their_own_counts() -> Non
 
 
 @pytest.mark.parametrize("refusal", REFUSALS)
-def test_a_refused_client_waits_ten_seconds_at_most(refusal: End) -> None:
-    assert waits_after([refusal] * 8) == [1, 2, 4, 8, 10, 10, 10, 10]
+def test_a_refused_client_waits_five_seconds_at_most(refusal: End) -> None:
+    assert waits_after([refusal] * 8) == [1, 2, 4, 5, 5, 5, 5, 5]
 
 
 @pytest.mark.parametrize("refusal", REFUSALS)
@@ -156,7 +156,8 @@ def test_other_limits_end_the_same_growth(refusal: End) -> None:
 
 @pytest.mark.parametrize("refusal", REFUSALS)
 def test_a_refusal_counts_the_failures_of_both_kinds(refusal: End) -> None:
-    assert waits_after([FAILED_CALLBACK, FAILED_CALLBACK, NO_ANSWER, refusal])[-1] == 8
+    assert waits_after([FAILED_CALLBACK, NO_ANSWER, refusal])[-1] == 4
+    assert waits_after([FAILED_CALLBACK, FAILED_CALLBACK, refusal])[-1] == 4
     assert waits_after([NO_ANSWER, NO_ANSWER, refusal])[-1] == 4
     # None from before the server served the client, and not the served connections.
     assert waits_after([refusal] * 4 + [LOST, LOST, refusal, refusal])[-2:] == [1, 2]
@@ -175,7 +176,7 @@ def test_a_refusal_after_a_minute_still_has_a_wait(code: int) -> None:
         ([LOST] * 20, [0] + [1] * 19),
         # It drops each client before it answers.
         ([CLOSED_BEFORE_THE_ANSWER] * 20, [1, 2, 4, 8] + [10] * 16),
-        ([REFUSED_HANDSHAKE] * 20, [1, 2, 4, 8] + [10] * 16),
+        ([REFUSED_HANDSHAKE] * 20, [1, 2, 4] + [5] * 17),
         # It does both in turns.
         ([LOST, NO_ANSWER] * 10, [0] + [1] * 19),
         # A connect callback of the client fails each time, or every second time.

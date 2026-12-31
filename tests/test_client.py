@@ -715,8 +715,8 @@ async def test_only_a_connection_that_lasted_resets_the_backoff(
         ([(60, None, True)] * 4, [0, 0, 0, 0]),
         ([(1, 1012, True), (60, None, True), (1, 1012, True)], [0, 0, 0]),
         # A refusal.
-        ([(59, 1008, True)] * 4, [1, 2, 4, 8]),
-        ([(59, 1013, True)] * 4, [1, 2, 4, 8]),
+        ([(59, 1008, True)] * 4, [1, 2, 4, 5]),
+        ([(59, 1013, True)] * 4, [1, 2, 4, 5]),
         # Those without accepted topics grow, and start anew after a served one.
         (
             [(59, 1011, True)] + ([(5, 1012, False)] * 3 + [(59, 1011, True)]) * 2,
@@ -777,7 +777,7 @@ async def test_a_served_client_connects_again_at_once(
         # There is no wait after the first accepted connection, and up to 1 second after others.
         (1000, {1, 2, 3}, [1, 2, 4, 1, 1, 1]),
         (1012, {1, 2, 3}, [1, 2, 4, 1, 1, 1]),
-        (1008, {1, 2, 3}, [1, 2, 4, 8, 10, 10]),
+        (1008, {1, 2, 3}, [1, 2, 4, 5, 5, 5]),
         # An accepted connection ends the first of two outages.
         (1012, {1, 2, 3, 5, 6, 7}, [1, 2, 4, 1, 2, 4, 1, 1]),
     ],
@@ -945,6 +945,7 @@ async def test_a_failed_callback_does_not_wait_for_a_server_that_is_silent(
 MAX_WAIT = "WS_PUBSUB_MAX_WAIT_SECONDS"
 MAX_REFUSAL_WAIT = "WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS"
 DEFAULT_WAITS = [1, 2, 4, 8, 10, 10, 10]
+DEFAULT_REFUSAL_WAITS = [1, 2, 4, 5, 5, 5, 5]
 DOUBLED_UP_TO_AN_HOUR = [2**failures for failures in range(12)] + [3600, 3600]
 
 
@@ -959,10 +960,10 @@ async def waits_of_a_client(waits: Waits, status: HTTPStatus, count: int) -> lis
 @pytest.mark.parametrize(
     ("variables", "expected", "expected_after_refusals"),
     [
-        ({}, DEFAULT_WAITS, DEFAULT_WAITS),
-        ({MAX_WAIT: "20"}, [1, 2, 4, 8, 16, 20, 20], DEFAULT_WAITS),
-        # A limit after refusals that is lower than the other one is taken too.
-        ({MAX_REFUSAL_WAIT: "5"}, DEFAULT_WAITS, [1, 2, 4, 5, 5, 5, 5]),
+        ({}, DEFAULT_WAITS, DEFAULT_REFUSAL_WAITS),
+        ({MAX_WAIT: "20"}, [1, 2, 4, 8, 16, 20, 20], DEFAULT_REFUSAL_WAITS),
+        # The limit after refusals may be the lower or the higher one.
+        ({MAX_REFUSAL_WAIT: "3"}, DEFAULT_WAITS, [1, 2, 3, 3, 3]),
         ({MAX_REFUSAL_WAIT: "30"}, DEFAULT_WAITS, [1, 2, 4, 8, 16, 30, 30]),
         (
             {MAX_WAIT: "7.5", MAX_REFUSAL_WAIT: "60"},
@@ -976,7 +977,7 @@ async def waits_of_a_client(waits: Waits, status: HTTPStatus, count: int) -> lis
             DOUBLED_UP_TO_AN_HOUR,
         ),
         # Empty ones are unset.
-        ({MAX_WAIT: "", MAX_REFUSAL_WAIT: " "}, DEFAULT_WAITS, DEFAULT_WAITS),
+        ({MAX_WAIT: "", MAX_REFUSAL_WAIT: " "}, DEFAULT_WAITS, DEFAULT_REFUSAL_WAITS),
     ],
 )
 async def test_the_environment_sets_the_longest_waits(
@@ -999,8 +1000,8 @@ async def test_the_environment_sets_the_longest_waits(
     assert not any("WS_PUBSUB" in message for message in warnings(caplog))
 
 
-def mistake(name: str) -> str:
-    return f"{name} must be a number of seconds from 1 to 3600. Using the default of 10"
+def mistake(name: str, default: int) -> str:
+    return f"{name} must be a number of seconds from 1 to 3600. Using the default of {default}"
 
 
 @pytest.mark.parametrize(
@@ -1024,10 +1025,10 @@ async def test_a_mistake_in_a_variable_keeps_the_default(
     waits = Waits(monkeypatch)
     async with asyncio.timeout(SOON), PubSubClient(server_uri=uri) as client:
         await client.wait_until_ready()
-    assert warnings(caplog) == [mistake(MAX_WAIT), mistake(MAX_REFUSAL_WAIT)]
+    assert warnings(caplog) == [mistake(MAX_WAIT, 10), mistake(MAX_REFUSAL_WAIT, 5)]
     unavailable, forbidden = HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.FORBIDDEN
     assert await waits_of_a_client(waits, unavailable, 7) == DEFAULT_WAITS
-    assert await waits_of_a_client(waits, forbidden, 7) == DEFAULT_WAITS
+    assert await waits_of_a_client(waits, forbidden, 7) == DEFAULT_REFUSAL_WAITS
     assert waits.shortest == {0.1}
 
 
@@ -1035,12 +1036,12 @@ async def test_a_mistake_in_one_variable_leaves_the_other(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv(MAX_WAIT, "0")
-    monkeypatch.setenv(MAX_REFUSAL_WAIT, "5")
+    monkeypatch.setenv(MAX_REFUSAL_WAIT, "3")
     waits = Waits(monkeypatch)
-    assert await waits_of_a_client(waits, HTTPStatus.FORBIDDEN, 5) == [1, 2, 4, 5, 5]
+    assert await waits_of_a_client(waits, HTTPStatus.FORBIDDEN, 5) == [1, 2, 3, 3, 3]
     mistakes = [message for message in warnings(caplog) if "WS_PUBSUB" in message]
     # One for the client, however often it connects.
-    assert mistakes == [mistake(MAX_WAIT)]
+    assert mistakes == [mistake(MAX_WAIT, 10)]
 
 
 @pytest.mark.parametrize("same_client", [True, False])
@@ -1541,7 +1542,7 @@ async def test_each_connection_is_logged(
     ]
     assert lines == [
         # Once for the client, and not again when it reconnects.
-        "The client waits 7.5s at most to connect again, and 10s after a refusal",
+        "The client waits 7.5s at most to connect again, and 5s after a refusal",
         f"Connected to {server}",
         f"Connecting to {server} again in 0.0s",
         f"Connected to {server}",

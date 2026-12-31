@@ -43,7 +43,7 @@ SETTLED_SECONDS = 60
 MIN_WAIT_SECONDS = 0.1
 MAX_WAIT_SECONDS = 10
 # After a refusal. A repaired token or key lets the client in again within this time.
-MAX_REFUSAL_WAIT_SECONDS = 10
+MAX_REFUSAL_WAIT_SECONDS = 5
 # Environment variables that replace the two limits above.
 MAX_WAIT_VARIABLE = "WS_PUBSUB_MAX_WAIT_SECONDS"
 MAX_REFUSAL_WAIT_VARIABLE = "WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS"
@@ -212,8 +212,8 @@ class PubSubClient:
     When a connection that worked ends, the client connects again at once, or within a second if
     the one before it was short too. After failed attempts and refusals it waits longer each time.
     The environment variables WS_PUBSUB_MAX_WAIT_SECONDS and WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS
-    set the longest of these waits, the second one after a refusal. Both are 10 seconds by
-    default. The client reads them when it starts. Each takes a number from 1 to 3600.
+    set the longest of these waits. The defaults are 10 seconds, and 5 seconds after a refusal.
+    The client reads them when it starts. Each takes a number from 1 to 3600.
 
     Args:
         topics: Initial topics to subscribe to on every connection.

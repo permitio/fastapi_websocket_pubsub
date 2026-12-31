@@ -84,13 +84,13 @@ line without a traceback. It names the exception type and the line of your code 
 - **Waits after a failed attempt.** They are random: up to 1 second at first, then up to twice as
   long after each failure, and 10 seconds at most. The limit was 120 seconds before 2.0.3, also in
   1.0.1. The waits start again from up to 1 second once a connection worked.
-- **Waits after a refusal.** After close code 1008 or 1013 the client always waits, 10 seconds at
+- **Waits after a refusal.** After close code 1008 or 1013 the client always waits, 5 seconds at
   most (30 seconds before 2.0.3). Version 1.0.1 connected again at once if the server closed an
   open connection so.
 - **Other limits.** Since 2.0.3 the environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and
-  `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` replace these limits of 10 seconds, the second one after a
-  refusal. [The README][limits] has their range and the effect of a low value.
-- **Refused handshakes.** The client also keeps trying after status 401 or 403, with waits of 10
+  `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` replace the 10 and the 5 seconds. [The README][limits] has
+  their range and the effect of a low value.
+- **Refused handshakes.** The client also keeps trying after status 401 or 403, with waits of 5
   seconds at most (120 seconds before 2.0.3). Version 1.0.1 tried again without a wait. To end the
   client with the error instead, pass the options of the RPC client. They still retry other failed
   connections.
