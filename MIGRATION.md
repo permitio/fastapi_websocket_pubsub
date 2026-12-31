@@ -91,9 +91,9 @@ line without a traceback. It names the exception type and the line of your code 
   `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS` replace the 10 and the 5 seconds. [The README][limits] has
   their range and the effect of a low value.
 - **Refused handshakes.** The client also keeps trying after status 401 or 403, with waits of 5
-  seconds at most (120 seconds before 2.0.3). Version 1.0.1 tried again without a wait. To end the
-  client with the error instead, pass the options of the RPC client. They still retry other failed
-  connections.
+  seconds at most (120 seconds before 2.0.3). Since 2.0.3 they count from the start of the refused
+  attempt. Version 1.0.1 tried again without a wait. To end the client with the error instead, pass
+  the options of the RPC client. They still retry other failed connections.
 
   ```python
   from fastapi_websocket_rpc import WebSocketRpcClient

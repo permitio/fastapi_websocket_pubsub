@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import sys
 import traceback
 from contextlib import asynccontextmanager
@@ -499,6 +500,26 @@ class Waits:
             await self._changed.wait()
 
 
+class Clock(Waits):
+    """Stop the clock of the event loop. It only jumps, over each wait of the client."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(monkeypatch)
+        self._loop = asyncio.get_running_loop()
+        self._now = math.ceil(self._loop.time())
+        monkeypatch.setattr(self._loop, "time", lambda: self._now)
+
+    def advance(self, seconds: float) -> None:
+        self._now += seconds
+
+    @override
+    def _record(self, shortest: float, longest: float) -> float:
+        super()._record(shortest, longest)
+        # The client starts its wait before the event loop runs this.
+        self._loop.call_soon(self.advance, longest)
+        return longest
+
+
 @asynccontextmanager
 async def closing_server(code: int, reason: str = "") -> "AsyncGenerator[str]":
     """Accept each connection, answer its RPC ping and close it."""
@@ -668,6 +689,49 @@ async def test_the_client_waits_before_it_connects_again(monkeypatch: pytest.Mon
             while len(attempts) < 3:  # noqa: ASYNC110 - the server sets no events.
                 await asyncio.sleep(0.01)
         assert loop.time() - started >= 0.2
+
+
+@pytest.mark.parametrize(
+    # Status or close code, seconds until the server answers the handshake, and the waits.
+    ("code", "held", "expected"),
+    [
+        (401, 0, [1, 2, 4, 5, 5]),
+        (403, 0, [1, 2, 4, 5, 5]),
+        (403, 1.5, [0, 0.5, 2.5, 3.5, 3.5]),
+        (401, 5, [0, 0, 0, 0, 0]),
+        (403, 5, [0, 0, 0, 0, 0]),
+        (403, 7, [0, 0, 0, 0, 0]),
+        # A slow server that did not refuse the handshake is not asked more often.
+        (503, 5, [1, 2, 4, 8, 10]),
+        (1008, 5, [1, 2, 4, 5, 5]),
+        (1013, 5, [1, 2, 4, 5, 5]),
+    ],
+)
+async def test_the_wait_after_a_refused_handshake_counts_from_the_start_of_the_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    code: int,
+    held: float,
+    expected: list[float],
+) -> None:
+    caplog.set_level(logging.INFO)
+    clock = Clock(monkeypatch)
+
+    def answer(connection: "ServerConnection", _request: "Request") -> "Response | None":
+        clock.advance(held)
+        return connection.respond(code, "") if code < 1000 else None
+
+    async def close(connection: "ServerConnection") -> None:
+        await connection.send(pong(json.loads(await connection.recv())["request"]["call_id"]))
+        await connection.close(code, "")
+
+    async with serve(close, "127.0.0.1", 0, process_request=answer) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        async with PubSubClient(server_uri=f"ws://127.0.0.1:{port}/pubsub"):
+            await clock.until(len(expected))
+    lines = [line.partition(" again in ")[2] for line in caplog.messages]
+    waits = [float(wait.removesuffix("s")) for wait in lines if wait]
+    assert waits[: len(expected)] == expected
 
 
 async def test_only_a_connection_that_lasted_resets_the_backoff(

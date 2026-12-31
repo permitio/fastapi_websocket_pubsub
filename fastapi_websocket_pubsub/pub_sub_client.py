@@ -213,7 +213,8 @@ class PubSubClient:
     the one before it was short too. After failed attempts and refusals it waits longer each time.
     The environment variables WS_PUBSUB_MAX_WAIT_SECONDS and WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS
     set the longest of these waits. The defaults are 10 seconds, and 5 seconds after a refusal.
-    The client reads them when it starts. Each takes a number from 1 to 3600.
+    The client reads them when it starts. Each takes a number from 1 to 3600. After status 401 or
+    403 the wait counts from the start of the refused attempt.
 
     Args:
         topics: Initial topics to subscribe to on every connection.
@@ -419,6 +420,7 @@ class PubSubClient:
             self._answered = False
             connected = False
             error: Exception | None = None
+            started = asyncio.get_running_loop().time()
             try:
                 async with client:
                     connected = True
@@ -436,13 +438,18 @@ class PubSubClient:
                     raise
                 error = failure
             closed = error is None or isinstance(error, RpcChannelClosedException)
+            handshake_refused = self._handshake_refused(error)
             wait = backoff.next_wait(
                 self._lasted(),
                 self._close_code(client),
                 answered=self._answered,
                 closed=closed,
-                handshake_refused=self._handshake_refused(error),
+                handshake_refused=handshake_refused,
             )
+            if handshake_refused:
+                # A server may hold its refusal back to slow clients down. The two waits must not
+                # add up for a client whose token works again.
+                wait = max(0, wait - (asyncio.get_running_loop().time() - started))
             # The RPC client has logged the reason.
             get_logger("PubSubClient").info(
                 f"Connecting to {_server_name(uri)} again in {wait:.1f}s"

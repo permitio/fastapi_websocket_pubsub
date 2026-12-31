@@ -138,7 +138,8 @@ again whenever the connection ends.
   lost.
 - **Refusals.** When the server refuses the client, with status 401 or 403 or with close code 1008
   (refused) or 1013 (try again later), the waits grow in the same way, with a limit of 5 seconds.
-  You can [set each of the two limits][limits].
+  After status 401 or 403 the wait counts from the start of the attempt, so the time that the
+  server took to refuse it is part of the wait. You can [set each of the two limits][limits].
 - **Configuration errors.** Only an error in the configuration ends the client: an invalid URI, an
   unknown connection option or a missing extra.
 - **Your own retries.** `retry_config` takes [Tenacity][tenacity] options for the attempts to
@@ -171,7 +172,8 @@ them when it starts, and logs both limits in one line of level `INFO`.
   With a low limit they also come back at almost the same moment after an outage.
 - **Refused clients.** They try again until the server accepts them. If that is too much load for
   the server, raise the limit after a refusal. A client whose token was repaired then comes back
-  later.
+  later. A server that holds back its status 401 or 403 for longer than the wait gets the next
+  attempt right after it.
 - **Your own retries.** With `retry_config`, your Tenacity options set the waits between the
   attempts to connect, also after a refused handshake or refused topics. The variables then hold
   only for the wait after an open connection ended with a refusal or an error.

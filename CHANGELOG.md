@@ -18,6 +18,8 @@ for changes to Python support and broker dependencies. Dates below are first upl
 - After a refusal the client waits 5 seconds at most, so a client whose token was repaired comes
   back sooner. In 2.0.2 the limit was 120 seconds after a handshake refused with status 401 or 403,
   and 30 seconds after close code 1008 or 1013.
+- After a handshake refused with status 401 or 403 the wait counts from the start of that attempt,
+  not from its end. A server that holds its refusal back no longer makes the wait longer.
 - The environment variables `WS_PUBSUB_MAX_WAIT_SECONDS` and `WS_PUBSUB_MAX_REFUSAL_WAIT_SECONDS`
   set other limits than these 10 and 5 seconds, from 1 to 3600. A client reads them when it starts
   and logs both limits. A low limit brings all clients back at almost the same moment after an
