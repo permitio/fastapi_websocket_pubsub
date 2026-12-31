@@ -265,6 +265,8 @@ class PubSubClient:
         self._running_callbacks: set[object] = set()
         self._opened_at: float | None = None
         self._answered = False
+        # Whether a connect callback failed, and not because the connection was lost.
+        self._callback_failed = False
         # The connection whose server has not accepted the topics yet.
         self._subscribing: RpcChannel | None = None
         if topics is not None and topics:
@@ -437,7 +439,10 @@ class PubSubClient:
                     self._raise_refusal(client, failure)
                     raise
                 error = failure
-            closed = error is None or isinstance(error, RpcChannelClosedException)
+            # A callback can fail with the same error, from a call over another connection.
+            closed = error is None or (
+                isinstance(error, RpcChannelClosedException) and not self._callback_failed
+            )
             handshake_refused = self._handshake_refused(error)
             wait = backoff.next_wait(
                 self._lasted(),
@@ -506,6 +511,7 @@ class PubSubClient:
 
     async def _primary_on_connect(self, channel: RpcChannel) -> None:
         self._opened_at = asyncio.get_running_loop().time()
+        self._callback_failed = False
         self._rpc_channel = channel
         await self._subscribe_all(channel)
         self._answered = True
@@ -519,6 +525,7 @@ class PubSubClient:
             # RpcChannelClosedException, because the loss and not the callback ended it.
             with suppress(TimeoutError):
                 await channel.call("_ping_", timeout=LOSS_CHECK_TIMEOUT)
+            self._callback_failed = True
             raise
 
     async def _subscribe_all(self, channel: RpcChannel) -> None:

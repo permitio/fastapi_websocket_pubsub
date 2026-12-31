@@ -910,8 +910,16 @@ async def test_a_callback_that_fails_on_a_settled_connection_still_waits(
     assert waits.longest[:3] == [1, 1, 1]
 
 
-# The second is that of a request of the callback. The server refused nothing.
-@pytest.mark.parametrize("error", [KeyError("hunter2"), StatusError(403)])
+@pytest.mark.parametrize(
+    "error",
+    [
+        KeyError("hunter2"),
+        # That of a request of the callback. The server refused nothing.
+        StatusError(403),
+        # That of a call over another connection, which was lost. This one is fine.
+        RpcChannelClosedException("hunter2"),
+    ],
+)
 async def test_a_connect_callback_that_fails_backs_off(
     app: "FastAPI",
     uri: str,
@@ -929,6 +937,28 @@ async def test_a_connect_callback_that_fails_backs_off(
         await waits.until(6)
     assert waits.longest[:6] == [1, 2, 4, 8, 10, 10]
     assert any(type(error).__name__ in message for message in warnings(caplog))
+
+
+async def test_a_loss_after_a_failed_callback_is_still_a_loss(
+    app: "FastAPI", uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    PubSubEndpoint().register_route(app)
+    waits = Waits(monkeypatch)
+    waits_before: asyncio.Queue[list[float]] = asyncio.Queue()
+    failed = False
+
+    async def fail_then_lose(_client: PubSubClient, channel: "RpcChannel") -> None:
+        nonlocal failed
+        waits_before.put_nowait(list(waits.longest))
+        if not failed:
+            failed = True
+            raise KeyError
+        await channel.socket.close()
+        await asyncio.Event().wait()
+
+    async with PubSubClient(on_connect=[fail_then_lose], server_uri=uri):
+        # There is no wait after the first loss, and up to 1 second after the next one.
+        assert [await waits_before.get() for _ in range(4)] == [[], [1], [1], [1, 1]]
 
 
 @asynccontextmanager
